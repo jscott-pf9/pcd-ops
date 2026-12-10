@@ -602,6 +602,21 @@ async def _libvirt_domains(
     return [r["metric"] for r in meta if r["metric"].get("domain")], hosts_up, None
 
 
+def _deleted_projects(conn, project_ids: set[str]) -> set[str]:
+    """Project IDs Keystone says don't exist, of those missing from its project list. Looked up
+    one by one, so a list that left some out never makes a live tenant look deleted."""
+    from openstack.exceptions import ResourceNotFound
+    gone = set()
+    for pid in project_ids:
+        try:
+            conn.identity.get_project(pid)
+        except ResourceNotFound:
+            gone.add(pid)
+        except Exception as e:  # can't tell: don't call it deleted
+            logger.debug("Project lookup %s failed: %s", pid, e)
+    return gone
+
+
 def _deleted_users(conn, user_ids: set[str]) -> set[str]:
     """User IDs Keystone says don't exist. Looked up one by one: SSO users may be missing from a
     user list but still resolve by ID."""
@@ -658,7 +673,8 @@ async def collect_reclamation() -> None:
             return None
 
     (servers_raw, volumes_raw, fips_raw, projects_raw, ports_raw, routers_raw, networks_raw,
-     images_raw, groups_raw, sgs_raw, snaps_raw, roles_raw) = await asyncio.gather(
+     images_raw, groups_raw, sgs_raw, snaps_raw, roles_raw, subnets_raw,
+     rbac_raw) = await asyncio.gather(
         asyncio.to_thread(lambda: list(conn.compute.servers(all_projects=True))),
         asyncio.to_thread(lambda: list(conn.block_storage.volumes(all_projects=True))),
         optional("floating IPs", lambda: list(conn.network.ips())),
@@ -671,21 +687,21 @@ async def collect_reclamation() -> None:
         optional("security groups", lambda: list(conn.network.security_groups())),
         optional("snapshots", lambda: list(conn.block_storage.snapshots(all_projects=True))),
         optional("role assignments", lambda: list(conn.identity.role_assignments())),
+        optional("subnets", lambda: list(conn.network.subnets())),
+        optional("network RBAC rules", lambda: list(conn.network.rbac_policies())),
     )
 
     servers = [reclamation.server_record(s) for s in servers_raw]
     volumes = [reclamation.volume_record(v) for v in volumes_raw]
     fips = None if fips_raw is None else [reclamation.fip_record(f) for f in fips_raw]
     ports = None if ports_raw is None else [reclamation.port_record(p) for p in ports_raw]
-    routers = None if routers_raw is None else [{
-        "id": r.id, "name": r.name, "status": r.status, "project_id": r.project_id,
-        "gateway": bool(r.external_gateway_info),
-    } for r in routers_raw]
-    networks = None if networks_raw is None else [{
-        "id": n.id, "name": n.name, "project_id": n.project_id, "shared": bool(n.is_shared),
-        "external": bool(n.is_router_external), "subnet_ids": n.subnet_ids or [],
-        "created_at": n.created_at,
-    } for n in networks_raw]
+    routers = None if routers_raw is None else [reclamation.router_record(r) for r in routers_raw]
+    networks = None if networks_raw is None else [
+        reclamation.network_record(n) for n in networks_raw]
+    subnets = None if subnets_raw is None else [reclamation.subnet_record(s) for s in subnets_raw]
+    sgs = None if sgs_raw is None else [reclamation.security_group_record(g) for g in sgs_raw]
+    rbac = None if rbac_raw is None else [reclamation.rbac_record(x) for x in rbac_raw]
+    snaps = None if snaps_raw is None else [{"project_id": s.project_id} for s in snaps_raw]
     images = None if images_raw is None else [{
         **reclamation.image_record(i),
         **_image_kind({**(i.properties or {}), "instance_uuid": i.instance_uuid}),
@@ -703,13 +719,23 @@ async def collect_reclamation() -> None:
         for key in (h.get("service_host"), h.get("hostname")):
             if key:
                 host_of[key] = str(h["id"])
+    # Who owns what, by kind: for deleted tenants (each confirmed by Keystone one by one)
+    owners: dict[str, Counter] = {
+        kind: Counter(r["project_id"] for r in recs if r.get("project_id"))
+        for kind, recs in (("VMs", servers), ("volumes", volumes), ("volume_snapshots", snaps),
+                           ("networks", networks), ("subnets", subnets),
+                           ("routers", routers), ("ports", ports),
+                           ("security_groups", sgs), ("floating_IPs", fips)) if recs is not None}
+    if images is not None:
+        owners["images"] = Counter(i["owner"] for i in images if i["owner"])
     project_ids = None if projects_raw is None else {p.id for p in projects_raw}
+    gone_projects = set() if project_ids is None else await asyncio.to_thread(
+        _deleted_projects, conn, {pid for c in owners.values() for pid in c} - project_ids)
     deleted_users = await asyncio.to_thread(
         _deleted_users, conn, {s["user_id"] for s in servers if s["user_id"]})
     orphans = reclamation.orphaned_vms(
         servers, domains, hosts_up, host_of,
-        project_ids if project_ids is not None else {s["project_id"] for s in servers},
-        deleted_users)
+        {s["project_id"] for s in servers} - gone_projects, deleted_users)
     idle_stats, idle_rule = await _idle_stats(await metrics_catalog.source(
         min_days=idle_rule_days()))
     if idle_rule["note"]:
@@ -739,6 +765,12 @@ async def collect_reclamation() -> None:
             routers, ports, fips),
         "unused_networks": None if None in (networks, ports) else reclamation.unused_networks(
             networks, ports),
+        "deleted_owner_network": None if None in (
+            project_ids, networks, subnets, routers, ports, sgs, fips, rbac)
+        else reclamation.deleted_owner_network(
+            gone_projects, networks, subnets, routers, ports, sgs, fips, rbac, servers),
+        "deleted_tenants": None if project_ids is None
+        else reclamation.deleted_tenants(gone_projects, owners),
     }
     if None in (projects_raw, ports_raw, routers_raw, networks_raw, images_raw, sgs_raw,
                 snaps_raw, fips_raw):

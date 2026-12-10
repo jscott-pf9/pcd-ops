@@ -6,12 +6,13 @@ const F = { tenant: "", minAge: 0, q: "", system: false };
 
 describe("reclamation model", () => {
   it("covers every backend category once, in four groups", () => {
-    expect(CATEGORIES).toHaveLength(11);
-    expect(new Set(CATEGORIES.map(c => c.key)).size).toBe(11);
-    expect(CATEGORIES.filter(c => c.warning).map(c => c.key)).toEqual(["orphaned_vms"]);
-    // report only: idle VMs (running), orphaned VMs and tenants
+    expect(CATEGORIES).toHaveLength(13);
+    expect(new Set(CATEGORIES.map(c => c.key)).size).toBe(13);
+    expect(CATEGORIES.filter(c => c.warning).map(c => c.key))
+      .toEqual(["orphaned_vms", "deleted_owner_network", "deleted_tenants"]);
+    // report only: idle VMs (running), warnings and tenants
     expect(CATEGORIES.filter(c => !c.deletePath).map(c => c.key))
-      .toEqual(["idle_servers", "orphaned_vms", "empty_tenants"]);
+      .toEqual(["idle_servers", "orphaned_vms", "deleted_owner_network", "empty_tenants", "deleted_tenants"]);
   });
 
   it("gives every category its own workbook sheet name", () => {

@@ -178,6 +178,110 @@ def test_unused_routers():
     assert out == {"bare": "no interfaces", "idle": "its networks have no VMs"}
 
 
+# ── Network objects of deleted tenants ────────────────────────────────────────────
+
+GONE = "47537b53037a4c369c84b85466a735f2"
+
+
+def net(id, project=GONE, external=False, shared=False, **kw):
+    return {"id": id, "name": kw.pop("name", id), "project_id": project, "shared": shared,
+            "external": external, "subnet_ids": [], "network_type": "vlan",
+            "physical_network": "vmnetwork", "segmentation_id": 20, "created_at": None, **kw}
+
+
+def deleted_owner(**kw):
+    args = {"gone": {GONE}, "networks": [], "subnets": [], "routers": [], "ports": [],
+            "security_groups": [], "fips": [], "rbac": [], "servers": [], **kw}
+    return r.deleted_owner_network(**args)
+
+
+def test_external_network_of_deleted_tenant_a_live_router_uses_is_high():
+    """The lab case: provider-net-vlan20's tenant was deleted; vdi-router (tenant vdi) has
+    its gateway on it, and an RBAC rule opens it to every tenant."""
+    out = deleted_owner(
+        networks=[net("wan", external=True, name="provider-net-vlan20")],
+        subnets=[{"id": "s", "name": "provider-net-subnet", "network_id": "wan",
+                  "project_id": GONE, "cidr": "172.20.0.0/24", "gateway_ip": "172.20.0.1",
+                  "pools": ["172.20.0.100–172.20.0.199"], "created_at": None}],
+        routers=[{"id": "rt", "name": "vdi-router", "status": "ACTIVE", "project_id": "vdi",
+                  "gateway": True, "gateway_network_id": "wan"}],
+        ports=[port("gw", owner="network:router_gateway", device="rt", net="wan",
+                    ips=["172.20.0.192"], status="ACTIVE", project_id=""),
+               port("md", owner="network:distributed", device="ovnmeta", net="wan",
+                    ips=["172.20.0.100"], project_id=GONE)],
+        rbac=[{"id": "x", "object_id": "wan", "object_type": "network",
+               "action": "access_as_external", "target_project_id": "*"}])
+    assert len(out) == 1   # the subnet and ports are shown under the network, not again
+    n = out[0]
+    assert (n["resource"], n["severity"], n["segmentation_id"]) == ("network", "high", 20)
+    assert n["rbac"] == [{"action": "access_as_external", "target_project_id": "*"}]
+    assert n["subnets"][0]["cidr"] == "172.20.0.0/24"
+    assert [(d["kind"], d["name"], d["project_id"], d["ips"]) for d in n["dependents"]] == [
+        ("router_gateway", "vdi-router", "vdi", ["172.20.0.192"])]
+    assert '"undefined"' in n["reason"] and "can't change a network's owner" in n["remediation"]
+
+
+def test_deleted_tenant_network_with_only_dhcp_and_metadata_is_low():
+    out = deleted_owner(networks=[net("n")],
+                        ports=[port("d", owner="network:dhcp", device="x", net="n",
+                                    status="ACTIVE", project_id=GONE),
+                               port("m", owner="network:distributed", device="y", net="n",
+                                    project_id=GONE)])
+    assert [(i["severity"], i["dependents"]) for i in out] == [("low", [])]
+    # a down, unowned leftover port of the same tenant doesn't make it high either
+    out = deleted_owner(networks=[net("n")], ports=[port("u", net="n", project_id=GONE)])
+    assert out[0]["severity"] == "low" and len(out[0]["dependents"]) == 1
+
+
+def test_live_tenants_objects_are_never_listed():
+    out = deleted_owner(networks=[net("n", project="live")],
+                        routers=[{"id": "r", "name": "r", "status": "ACTIVE",
+                                  "project_id": "live", "gateway": False}],
+                        security_groups=[{"id": "g", "name": "default", "project_id": "live"}])
+    assert out == []
+
+
+def test_deleted_tenant_router_port_security_group_and_floating_ip():
+    servers = [srv("vm1", name="web", project_id="live")]
+    ports = [port("if", owner="network:router_interface", device="rt", net="vmnet",
+                  project_id=GONE),
+             port("vmp", owner="compute:nova", device="vm1", net="vmnet", status="ACTIVE",
+                  project_id="live", security_group_ids=["sg-used"]),
+             port("stray", owner="compute:nova", device="vm-x", net="vmnet", project_id=GONE)]
+    out = {i["id"]: i for i in deleted_owner(
+        networks=[net("vmnet", project="live")], servers=servers, ports=ports,
+        routers=[{"id": "rt", "name": "old-router", "status": "ACTIVE", "project_id": GONE,
+                  "gateway": False}],
+        security_groups=[{"id": "sg-used", "name": "web", "project_id": GONE},
+                         {"id": "sg-idle", "name": "default", "project_id": GONE}],
+        fips=[{"id": "f1", "floating_ip_address": "203.0.113.5", "project_id": GONE,
+               "port_id": None, "router_id": "rt"}])}
+    assert set(out) == {"rt", "stray", "sg-used", "sg-idle", "f1"}   # "if" is under its router
+    assert out["rt"]["severity"] == "high"          # its interface's network has VMs
+    assert [(d["kind"], d["vms"]) for d in out["rt"]["dependents"] if d["kind"] == "network"] \
+        == [("network", 2)]
+    assert out["sg-used"]["severity"] == "high"
+    dep = out["sg-used"]["dependents"][0]
+    assert (dep["kind"], dep["name"], dep["project_id"]) == ("vm", "web", "live")
+    assert (out["sg-idle"]["severity"], out["f1"]["severity"], out["stray"]["severity"]) == (
+        "low", "low", "low")
+    # high ones first
+    assert [i["severity"] for i in deleted_owner(
+        networks=[net("vmnet", project="live")], servers=servers, ports=ports,
+        security_groups=[{"id": "sg-used", "name": "web", "project_id": GONE},
+                         {"id": "sg-idle", "name": "default", "project_id": GONE}])] == [
+        "high", "low", "low", "low"]
+
+
+def test_deleted_tenants_count_what_they_left():
+    out = r.deleted_tenants({GONE, "empty-gone"}, {
+        "networks": Counter({GONE: 1, "live": 4}), "ports": Counter({GONE: 2}),
+        "VMs": Counter()})
+    assert [(t["id"], t["owns"], t["total"]) for t in out] == [
+        (GONE, {"networks": 1, "ports": 2}, 3)]
+    assert out[0]["reason"] == "Deleted from Keystone; still owns 1 network, 2 ports"
+
+
 # ── Tenants ──────────────────────────────────────────────────────────────────────
 
 def test_empty_tenants_never_admin_and_mark_system():
@@ -251,6 +355,7 @@ def test_job_deletes_newer_categories_only_when_set_and_still_unused(monkeypatch
 
     def ip(id, port=None):
         return NS(id=id, floating_ip_address=id, project_id="p1", port_id=port, router_id=None,
+                  floating_network_id="ext", created_at=None,
                   updated_at=old)
 
     def image(id, visibility):
@@ -268,7 +373,7 @@ def test_job_deletes_newer_categories_only_when_set_and_still_unused(monkeypatch
         network=NS(ips=lambda: [ip("f-old"), ip("f-new"), ip("f-used-now", port="x")],
                    ports=lambda: [NS(id="p-old", name="p", status="DOWN", device_owner="",
                                      device_id="", network_id="n", project_id="p1",
-                                     fixed_ips=[], allowed_address_pairs=[],
+                                     fixed_ips=[], allowed_address_pairs=[], security_group_ids=[],
                                      created_at=old, updated_at=old)],
                    routers=lambda: [],
                    delete_ip=lambda i: deleted.append(i), delete_port=lambda i: deleted.append(i)),

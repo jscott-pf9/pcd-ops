@@ -10,10 +10,11 @@ import { downloadWorkbook } from "../../components/workbook";
 import { useInventory } from "../inventory/kinds";
 import { StatCard, useSort } from "../inventory/shared";
 import { useSettings } from "../settings/useSettings";
-import { COLUMNS, sheetFor, type Ctx } from "./columns";
+import { COLUMNS, RESOURCE, sheetFor, type Ctx } from "./columns";
 import {
   addFrees, CATEGORIES, CATEGORY, type CategoryKey, type Filters, filterItems, frees, freesText,
   type Group, GROUPS, isGroup, moneyText, monthly, NO_FREES, NO_PRICES, noteFor, type Prices, priced,
+  tenantOf,
 } from "./model";
 
 type Data = Record<CategoryKey, any[]> & {
@@ -54,7 +55,7 @@ export default function Reclamation() {
   [data, filters.tenant, filters.minAge, filters.q, filters.system]);
 
   const tenantIds = useMemo(() => [...new Set(CATEGORIES.flatMap(c =>
-    (data?.[c.key] ?? []).map(i => (c.key === "empty_tenants" ? i.id : i.project_id))).filter(Boolean))]
+    (data?.[c.key] ?? []).map(i => tenantOf(c.key, i))).filter(Boolean) as string[])]
     .sort((a, b) => ctx.tenant(a).localeCompare(ctx.tenant(b))), [data, ctx]);
 
   const groupCount = (g: Group) => CATEGORIES.filter(c => c.group === g).reduce((n, c) => n + shown[c.key].length, 0);
@@ -158,7 +159,7 @@ function Overview({ data, shown, ctx, onOpen }: {
             {warnings.map(c => (
               <div key={c.key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <AlertTriangle size={14} color="var(--red)" />
-                <span><strong>{c.label}: {shown[c.key].length}</strong> ({summarizeKinds(shown[c.key])})</span>
+                <span><strong>{c.label}: {shown[c.key].length}</strong> ({summarizeKinds(c.key, shown[c.key])})</span>
                 <button className="btn btn-sm btn-secondary" onClick={() => onOpen(c.group)}>Review</button>
               </div>
             ))}
@@ -231,7 +232,14 @@ function exportAll(data: Data, shown: Record<CategoryKey, any[]>, ctx: Ctx, pric
 
 const ORPHAN_LABEL: Record<string, string> = { unknown: "unknown to PCD", missing: "missing from their host", owner_deleted: "owner deleted" };
 
-function summarizeKinds(items: any[]): string {
+/** "2 owner deleted, 1 unknown to PCD"; for deleted tenants' network objects, how many are in use. */
+function summarizeKinds(cat: CategoryKey, items: any[]): string {
+  if (cat === "deleted_tenants") return `${items.reduce((n, i) => n + (i.total ?? 0), 0)} resources left`;
+  if (cat === "deleted_owner_network") {
+    const high = items.filter(i => i.severity === "high").length;
+    const kinds = [...new Set(items.map(i => (RESOURCE[i.resource]?.[0] ?? i.resource).toLowerCase()))].join(", ");
+    return `${high} in use; ${kinds}; hidden from PCD's UI`;
+  }
   const counts: Record<string, number> = {};
   items.forEach(i => { counts[i.kind] = (counts[i.kind] ?? 0) + 1; });
   return Object.entries(counts).map(([k, n]) => `${n} ${ORPHAN_LABEL[k] ?? k}`).join(", ");

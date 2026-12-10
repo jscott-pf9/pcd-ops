@@ -70,8 +70,42 @@ def port_record(p) -> dict:
         "fixed_ips": [f.get("ip_address") for f in p.fixed_ips or []],
         "subnet_ids": [f.get("subnet_id") for f in p.fixed_ips or []],
         "allowed_ips": [a.get("ip_address") for a in p.allowed_address_pairs or []],
+        "security_group_ids": list(p.security_group_ids or []),
         "created_at": _ts(p.created_at), "updated_at": _ts(p.updated_at),
     }
+
+
+def network_record(n) -> dict:
+    return {
+        "id": n.id, "name": n.name, "project_id": n.project_id, "shared": bool(n.is_shared),
+        "external": bool(n.is_router_external), "subnet_ids": n.subnet_ids or [],
+        "network_type": n.provider_network_type, "physical_network": n.provider_physical_network,
+        "segmentation_id": n.provider_segmentation_id, "created_at": _ts(n.created_at),
+    }
+
+
+def subnet_record(s) -> dict:
+    return {"id": s.id, "name": s.name or "", "network_id": s.network_id,
+            "project_id": s.project_id, "cidr": s.cidr, "gateway_ip": s.gateway_ip,
+            "pools": [f"{a.get('start')}–{a.get('end')}" for a in s.allocation_pools or []],
+            "created_at": _ts(s.created_at)}
+
+
+def router_record(r) -> dict:
+    gw = r.external_gateway_info or {}
+    return {"id": r.id, "name": r.name, "status": r.status, "project_id": r.project_id,
+            "gateway": bool(gw), "gateway_network_id": gw.get("network_id"),
+            "created_at": _ts(r.created_at)}
+
+
+def rbac_record(p) -> dict:
+    return {"id": p.id, "object_id": p.object_id, "object_type": p.object_type,
+            "action": p.action, "target_project_id": p.target_project_id}
+
+
+def security_group_record(g) -> dict:
+    return {"id": g.id, "name": g.name, "project_id": g.project_id,
+            "created_at": _ts(g.created_at)}
 
 
 # ── Compute ──────────────────────────────────────────────────────────────────────
@@ -79,7 +113,8 @@ def port_record(p) -> dict:
 def fip_record(f) -> dict:
     return {"id": f.id, "floating_ip_address": f.floating_ip_address,
             "project_id": f.project_id, "port_id": f.port_id, "router_id": f.router_id,
-            "updated_at": _ts(f.updated_at)}
+            "floating_network_id": f.floating_network_id,
+            "created_at": _ts(f.created_at), "updated_at": _ts(f.updated_at)}
 
 
 def image_record(i) -> dict:
@@ -383,6 +418,205 @@ def unused_networks(networks: list[dict], ports: list[dict]) -> list[dict]:
     } for n in networks if not n["external"] and not consumers[n["id"]]]
 
 
+# ── Network objects of deleted tenants ───────────────────────────────────────────
+#
+# Neutron keeps a network, router or port when Keystone deletes its project. PCD's UI lists
+# network objects by tenant, so these disappear from it while they keep working: an external
+# network a live router uses as its gateway vanishes from the network list, and the router
+# shows that gateway as "undefined". Report only: Neutron can't move an object to another owner.
+
+# Neutron's own ports on a network: they serve it, nothing depends on it through them.
+NETWORK_SERVICE_PORTS = ("network:dhcp", "network:distributed")
+# RBAC actions that open a network to other tenants.
+OPENING_RBAC = ("access_as_external", "access_as_shared")
+
+REMEDY = {
+    ("network", "high"): (
+        "Neutron can't change a network's owner. Leave it: it works, it's only missing from "
+        "PCD's UI. Or, in a planned window: clear the gateway of the routers listed and detach "
+        "their interfaces, delete the network, recreate it under a live tenant with the same "
+        "type, segment, subnets, pools and RBAC, then attach them again."),
+    ("network", "low"): (
+        "Nothing live uses it: delete it once checked (its DHCP and metadata ports go with it)."),
+    ("subnet", "high"): (
+        "A subnet can't change owner, and recreating it means readdressing the ports in it. "
+        "Leave it unless its network is rebuilt anyway."),
+    ("subnet", "low"): "Nothing uses it: delete it once checked.",
+    ("router", "high"): (
+        "A router can't change owner. Leave it, or in a planned window recreate it under a live "
+        "tenant and move its interfaces, gateway and floating IPs to the new one."),
+    ("router", "low"): "Nothing goes through it: delete it once checked.",
+    ("port", "high"): (
+        "Still in use: find out who owns the device before deleting it. A VM of a deleted "
+        "tenant is also listed under Orphaned VMs."),
+    ("port", "low"): "Not in use: delete it once checked.",
+    ("security_group", "high"): (
+        "Ports still use it: give them a live tenant's security group, then delete it."),
+    ("security_group", "low"): "No port uses it: delete it.",
+    ("floating_ip", "high"): (
+        "Still associated: move the address to a live tenant before releasing it."),
+    ("floating_ip", "low"): "Not associated: release it.",
+}
+
+
+def _deleted_owner_item(resource: str, obj: dict, name: str, dependents: list[dict],
+                        reason: str, opened: bool = False, **extra) -> dict:
+    """One row: `high` when something live depends on it or other tenants can use it."""
+    sev = "high" if opened or any(d["in_use"] for d in dependents) else "low"
+    return {
+        "id": obj["id"], "name": name, "project_id": obj["project_id"], "resource": resource,
+        "kind": resource, "severity": sev, "reason": reason, "dependents": dependents,
+        "remediation": REMEDY[(resource, sev)], "created_at": obj.get("created_at"), **extra,
+    }
+
+
+def deleted_owner_network(gone: set[str], networks: list[dict], subnets: list[dict],
+                          routers: list[dict], ports: list[dict], security_groups: list[dict],
+                          fips: list[dict], rbac: list[dict],
+                          servers: list[dict]) -> list[dict]:
+    """Networks, subnets, routers, ports, security groups and floating IPs whose project is in
+    `gone` (projects Keystone confirmed deleted), with everything that depends on each and who
+    owns that. An object listed under another is not listed again: a deleted tenant's network
+    carries its subnets and ports, its router carries its interfaces.
+
+    Each dependent is {kind, id, name, project_id, ips, status, in_use}: kind router_gateway,
+    router_interface, vm, floating_ip or port for a port; network for a router's interface."""
+    def dead(pid) -> bool:
+        return bool(pid) and pid in gone
+
+    router_by = {r["id"]: r for r in routers}
+    server_by = {s["id"]: s for s in servers}
+    net_by = {n["id"]: n for n in networks}
+    consumers = network_consumers(ports)
+
+    def through(p: dict) -> dict:
+        """What uses a port, and who owns that."""
+        owner, dev = p["device_owner"], p["device_id"]
+        if owner.startswith("network:router_") and dev in router_by:
+            r = router_by[dev]
+            kind = "router_gateway" if owner == "network:router_gateway" else "router_interface"
+            d = {"kind": kind, "id": r["id"], "name": r["name"] or r["id"][:8],
+                 "project_id": r["project_id"]}
+        elif owner.startswith("compute:") and dev in server_by:
+            s = server_by[dev]
+            d = {"kind": "vm", "id": s["id"], "name": s["name"], "project_id": s["project_id"]}
+        elif owner == "network:floatingip":
+            d = {"kind": "floating_ip", "id": dev, "name": ", ".join(p["fixed_ips"]),
+                 "project_id": p["project_id"]}
+        else:
+            d = {"kind": "port", "id": p["id"], "name": p["name"] or owner or p["id"][:8],
+                 "project_id": p["project_id"]}
+        live_owner = bool(d["project_id"]) and not dead(d["project_id"]) and bool(owner)
+        return {**d, "port_id": p["id"], "ips": p["fixed_ips"], "status": p["status"],
+                "device_owner": owner, "in_use": p["status"] == "ACTIVE" or live_owner}
+
+    out: list[dict] = []
+    covered: set[str] = set()      # ports already shown under their network or router
+
+    for n in networks:
+        if not dead(n["project_id"]):
+            continue
+        on = [p for p in ports if p["network_id"] == n["id"]]
+        covered.update(p["id"] for p in on)
+        deps = [through(p) for p in on if p["device_owner"] not in NETWORK_SERVICE_PORTS]
+        rules = [{"action": x["action"], "target_project_id": x["target_project_id"]}
+                 for x in rbac if x["object_id"] == n["id"] and x["object_type"] == "network"]
+        opened = n["external"] or n["shared"] or any(x["action"] in OPENING_RBAC for x in rules)
+        routed = [d for d in deps if d["kind"].startswith("router_")]
+        reason = "Its tenant was deleted, so PCD's UI no longer lists this network"
+        if routed:
+            names = ", ".join(sorted({d["name"] for d in routed}))
+            reason += f"; router {names} shows its interface on it as \"undefined\""
+        out.append(_deleted_owner_item(
+            "network", n, n["name"] or n["id"][:8], deps, reason, opened,
+            network_type=n.get("network_type"), physical_network=n.get("physical_network"),
+            segmentation_id=n.get("segmentation_id"), external=n["external"],
+            shared=n["shared"], rbac=rules,
+            subnets=[{k: s[k] for k in ("id", "name", "cidr", "gateway_ip", "pools")}
+                     for s in subnets if s["network_id"] == n["id"]]))
+    gone_nets = {n["id"] for n in networks if dead(n["project_id"])}
+
+    for s in subnets:
+        if not dead(s["project_id"]) or s["network_id"] in gone_nets:
+            continue
+        deps = [through(p) for p in ports if s["id"] in p["subnet_ids"]
+                and p["device_owner"] not in NETWORK_SERVICE_PORTS]
+        net = net_by.get(s["network_id"])
+        out.append(_deleted_owner_item(
+            "subnet", s, s["name"] or s["cidr"] or s["id"][:8], deps,
+            "Its tenant was deleted; its network belongs to a live tenant",
+            cidr=s["cidr"], network_id=s["network_id"],
+            network_name=(net or {}).get("name")))
+
+    for r in routers:
+        if not dead(r["project_id"]):
+            continue
+        mine = [p for p in ports if p["device_id"] == r["id"]]
+        covered.update(p["id"] for p in mine)
+        deps = []
+        for p in mine:
+            if not p["device_owner"].startswith("network:router_interface"):
+                continue
+            net = net_by.get(p["network_id"], {})
+            deps.append({"kind": "network", "id": p["network_id"],
+                         "name": net.get("name") or p["network_id"][:8],
+                         "project_id": net.get("project_id"), "port_id": p["id"],
+                         "ips": p["fixed_ips"], "status": p["status"],
+                         "vms": consumers[p["network_id"]],
+                         "in_use": consumers[p["network_id"]] > 0})
+        for f in fips:
+            if f.get("router_id") == r["id"]:
+                deps.append({"kind": "floating_ip", "id": f["id"],
+                             "name": f["floating_ip_address"], "project_id": f["project_id"],
+                             "ips": [f["floating_ip_address"]], "status": None,
+                             "in_use": bool(f.get("port_id"))})
+        gw = net_by.get(r.get("gateway_network_id") or "")
+        out.append(_deleted_owner_item(
+            "router", r, r["name"] or r["id"][:8], deps,
+            "Its tenant was deleted, so PCD's UI no longer lists this router",
+            gateway_network_id=r.get("gateway_network_id"),
+            gateway_network_name=(gw or {}).get("name")))
+
+    for p in ports:
+        if not dead(p["project_id"]) or p["id"] in covered:
+            continue
+        if p["device_owner"] in NETWORK_SERVICE_PORTS:
+            continue
+        net = net_by.get(p["network_id"], {})
+        out.append(_deleted_owner_item(
+            "port", p,
+            p["name"] or (p["fixed_ips"] or [p["id"][:8]])[0], [through(p)],
+            "Its tenant was deleted; it is on a live tenant's network",
+            network_id=p["network_id"], network_name=net.get("name"), ips=p["fixed_ips"]))
+
+    for g in security_groups:
+        if not dead(g["project_id"]):
+            continue
+        deps = [through(p) for p in ports if g["id"] in p.get("security_group_ids", ())]
+        out.append(_deleted_owner_item(
+            "security_group", g, g["name"] or g["id"][:8], deps,
+            "Its tenant was deleted, so PCD's UI no longer lists this security group"))
+
+    port_by = {p["id"]: p for p in ports}
+    for f in fips:
+        if not dead(f["project_id"]):
+            continue
+        p = port_by.get(f.get("port_id") or "")
+        deps = [through(p)] if p else []
+        if f.get("port_id") and not p:
+            deps = [{"kind": "port", "id": f["port_id"], "name": f["port_id"][:8],
+                     "project_id": None, "ips": [], "status": None, "in_use": True}]
+        out.append(_deleted_owner_item(
+            "floating_ip", f, f["floating_ip_address"], deps,
+            "Its tenant was deleted, so PCD's UI no longer lists this floating IP",
+            floating_ip_address=f["floating_ip_address"]))
+
+    order = {"network": 0, "router": 1, "subnet": 2, "port": 3, "floating_ip": 4,
+             "security_group": 5}
+    out.sort(key=lambda i: (i["severity"] != "high", order[i["resource"]], i["name"] or ""))
+    return out
+
+
 # ── Tenants ──────────────────────────────────────────────────────────────────────
 
 def empty_tenants(projects: list[dict], owned: Counter, role_counts: Counter) -> list[dict]:
@@ -397,10 +631,26 @@ def empty_tenants(projects: list[dict], owned: Counter, role_counts: Counter) ->
     } for p in projects if p["name"] not in HIDDEN_PROJECTS and not owned[p["id"]]]
 
 
+def deleted_tenants(gone: set[str], owned: dict[str, Counter]) -> list[dict]:
+    """Projects Keystone deleted while they still owned something. `owned` maps a resource
+    kind (servers, volumes, networks…) to how many each project owns."""
+    out = []
+    for pid in sorted(gone):
+        counts = {kind: c[pid] for kind, c in owned.items() if c[pid]}
+        if not counts:
+            continue
+        what = ", ".join(f"{n} {k.replace('_', ' ')[:-1] if n == 1 else k.replace('_', ' ')}"
+                         for k, n in counts.items())
+        out.append({"id": pid, "name": f"Deleted tenant {pid[:8]}", "project_id": pid,
+                    "kind": "deleted", "owns": counts, "total": sum(counts.values()),
+                    "reason": f"Deleted from Keystone; still owns {what}"})
+    return out
+
+
 # What deleting a candidate frees, for the page's totals.
 CATEGORIES = (
     "stopped_servers", "idle_servers", "orphaned_vms", "empty_server_groups",
     "unattached_volumes", "unused_images",
     "unused_floating_ips", "orphaned_ports", "unused_routers", "unused_networks",
-    "empty_tenants",
+    "deleted_owner_network", "empty_tenants", "deleted_tenants",
 )

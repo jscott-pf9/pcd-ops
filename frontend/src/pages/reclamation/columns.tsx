@@ -52,6 +52,49 @@ const ORPHAN_KIND: Record<string, [string, string]> = {
 };
 const PORT_KIND: Record<string, string> = { unbound: "Unbound", vm_gone: "VM gone", router_gone: "Router gone" };
 
+/** Network resources of deleted tenants: what each row is, and how it's linked. */
+export const RESOURCE: Record<string, [string, Kind | null]> = {
+  network: ["Network", "networks"], subnet: ["Subnet", null], router: ["Router", null],
+  port: ["Port", null], security_group: ["Security group", "security_groups"],
+  floating_ip: ["Floating IP", "floating_ips"],
+};
+const DEPENDENT: Record<string, string> = {
+  router_gateway: "router gateway", router_interface: "router interface", vm: "VM",
+  floating_ip: "floating IP", port: "port", network: "network",
+};
+
+/** The tenant a deleted tenant's item had: Keystone has no name for it any more. */
+const deletedTenant: Column = {
+  label: "Deleted tenant", sort: "project_id",
+  render: i => <span className="text-mono" style={{ fontSize: 11 }} title={i.project_id}>{i.project_id?.slice(0, 8)}</span>,
+  cell: i => i.project_id,
+};
+
+/** What the row is: segment, external, RBAC and subnets for a network. */
+function resourceDetail(i: any): string {
+  switch (i.resource) {
+    case "network": {
+      const seg = [i.network_type, i.physical_network && `physnet ${i.physical_network}`,
+        i.segmentation_id != null && `segment ${i.segmentation_id}`].filter(Boolean).join(" · ");
+      const rbac = (i.rbac ?? []).map((x: any) => `RBAC ${x.action} → ${x.target_project_id === "*" ? "all tenants" : x.target_project_id}`);
+      const subnets = (i.subnets ?? []).map((x: any) => `${x.name || "subnet"} ${x.cidr}${x.gateway_ip ? ` gw ${x.gateway_ip}` : ""}${x.pools?.length ? ` pool ${x.pools.join(", ")}` : ""}`);
+      return [seg, i.external && "external", i.shared && "shared", ...rbac, ...subnets].filter(Boolean).join("; ");
+    }
+    case "subnet": return `${i.cidr ?? ""} on ${i.network_name || i.network_id?.slice(0, 8)}`;
+    case "router": return i.gateway_network_id ? `gateway on ${i.gateway_network_name || i.gateway_network_id.slice(0, 8)}` : "no gateway";
+    case "port": return `${(i.ips ?? []).join(", ")} on ${i.network_name || i.network_id?.slice(0, 8)}`;
+    default: return "";
+  }
+}
+
+/** "router gateway vdi-router (vdi) 172.20.0.192" — what depends on it, and who owns that. */
+function dependentText(d: any, ctx: Ctx): string {
+  const owner = d.project_id ? ` (${ctx.tenant(d.project_id)})` : "";
+  const ips = d.ips?.length ? ` ${d.ips.join(", ")}` : "";
+  const vms = d.kind === "network" ? `, ${d.vms} VM${d.vms === 1 ? "" : "s"}` : "";
+  return `${DEPENDENT[d.kind] ?? d.kind} ${d.name}${owner}${ips}${vms}${d.in_use ? "" : " (not in use)"}`;
+}
+
 export const COLUMNS: Record<CategoryKey, Column[]> = {
   stopped_servers: [
     { label: "VM", sort: "name", render: i => link("servers", i.id, <strong>{i.name}</strong>), cell: i => i.name },
@@ -141,6 +184,30 @@ export const COLUMNS: Record<CategoryKey, Column[]> = {
     tenant,
     { label: "Created", sort: "created_at", render: i => fmtDate(i.created_at), cell: i => fmtDate(i.created_at) },
     since("Without VMs for"),
+  ],
+  deleted_owner_network: [
+    { label: "Name", sort: "name", render: i => {
+        const kind = RESOURCE[i.resource]?.[1];
+        return kind ? link(kind, i.id, <strong>{i.name}</strong>) : <strong>{i.name}</strong>;
+      }, cell: i => i.name },
+    { label: "Type", sort: "resource", render: i => badge(RESOURCE[i.resource]?.[0] ?? i.resource), cell: i => RESOURCE[i.resource]?.[0] ?? i.resource },
+    { label: "Severity", sort: "severity", render: i => (i.severity === "high" ? badge("High: in use", "badge-error") : badge("Low: cleanup")),
+      cell: i => i.severity },
+    { label: "Details", render: i => <span style={{ fontSize: 12 }}>{resourceDetail(i) || muted()}</span>, cell: i => resourceDetail(i) },
+    { label: "Depends on it", render: (i, c) => (i.dependents?.length
+        ? <div style={{ fontSize: 12 }}>{i.dependents.map((d: any, n: number) => <div key={n}>{dependentText(d, c)}</div>)}</div>
+        : muted("nothing")),
+      cell: (i, c) => (i.dependents ?? []).map((d: any) => dependentText(d, c)).join("; ") },
+    deletedTenant,
+    { label: "What to do", render: i => <span style={{ fontSize: 12 }}>{i.remediation}</span>, cell: i => i.remediation },
+    since("Seen for"),
+  ],
+  deleted_tenants: [
+    { label: "Tenant ID", sort: "id", render: i => <span className="text-mono" style={{ fontSize: 11 }}>{i.id}</span>, cell: i => i.id },
+    { label: "Still owns", render: i => <span style={{ fontSize: 12 }}>{i.reason?.replace(/^.*still owns /, "")}</span>,
+      cell: i => i.reason?.replace(/^.*still owns /, "") },
+    { label: "Resources", sort: "total", render: i => i.total, cell: i => i.total },
+    since("Seen for"),
   ],
   empty_tenants: [
     { label: "Tenant", sort: "name", render: i => <strong>{i.name}</strong>, cell: i => i.name },
