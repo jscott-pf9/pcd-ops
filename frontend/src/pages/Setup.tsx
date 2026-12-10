@@ -41,7 +41,7 @@ function ConnectForm() {
   );
 
   return (
-    <AuthPage title="Connect PCD Ops to PCD" width={460}>
+    <AuthPage title="Connect PCD Ops to PCD" eyebrow="First-time setup" width={460}>
       <p style={{ fontSize: 13, color: "var(--gray-700)", margin: "0 0 1rem" }}>
         This appliance wasn't installed from the PCD App Catalog, so it doesn't know which PCD
         to use. You only need to enter this once.
@@ -84,7 +84,7 @@ function AuthorizeStep() {
   }
 
   return (
-    <AuthPage title="Finish installing PCD Ops" width={560}>
+    <AuthPage title="Finish installing PCD Ops" eyebrow="First-time setup" width={560}>
       {loadError && <p className="text-danger">{errorDetail(loadError)}</p>}
       {access && (
         <>

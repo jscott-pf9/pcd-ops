@@ -50,7 +50,7 @@ function HoverCard({ title, facts, x, y }: Shown) {
   return (
     <div ref={ref} role="tooltip" style={{
       position: "fixed", left: pos.left, top: pos.top, width: WIDTH, zIndex: 200, pointerEvents: "none",
-      background: "#fff", border: "1px solid var(--gray-200)", borderRadius: "var(--radius)",
+      background: "var(--surface)", border: "1px solid var(--gray-200)", borderRadius: "var(--radius)",
       boxShadow: "var(--shadow-lg)", padding: "10px 12px", fontSize: 12,
     }}>
       <div style={{ fontWeight: 600, color: "var(--gray-900)", marginBottom: 6, overflow: "hidden",

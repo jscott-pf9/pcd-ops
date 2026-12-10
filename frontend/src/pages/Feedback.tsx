@@ -73,9 +73,9 @@ export default function Feedback() {
         <div style={{
           marginTop: "1.5rem",
           padding: "1.25rem 1.5rem",
-          border: "1px solid var(--green-200, #bbf7d0)",
+          border: "1px solid var(--green)",
           borderRadius: "var(--radius)",
-          background: "var(--green-50, #f0fdf4)",
+          background: "var(--green-light)",
         }}>
           <p style={{ fontWeight: 600, color: "var(--gray-900)", marginBottom: "0.4rem" }}>
             Thanks — issue #{result.number} filed.
@@ -124,7 +124,7 @@ export default function Feedback() {
         </div>
 
         <div style={{ marginBottom: "0.75rem" }}>
-          <label className="form-label">Title <span style={{ color: "var(--red-500, #ef4444)" }}>*</span></label>
+          <label className="form-label">Title <span style={{ color: "var(--red)" }}>*</span></label>
           <input
             className="form-input"
             type="text"
@@ -137,7 +137,7 @@ export default function Feedback() {
 
         <div style={{ marginBottom: "0.75rem" }}>
           <label className="form-label">
-            Description <span style={{ color: "var(--red-500, #ef4444)" }}>*</span>
+            Description <span style={{ color: "var(--red)" }}>*</span>
           </label>
           <textarea
             className="form-input"
@@ -186,7 +186,7 @@ export default function Feedback() {
             {status === "submitting" ? "Submitting…" : "Submit"}
           </button>
           {status === "error" && (
-            <span style={{ fontSize: 13, color: "var(--red-500, #ef4444)" }}>{error}</span>
+            <span style={{ fontSize: 13, color: "var(--red)" }}>{error}</span>
           )}
         </div>
       </form>

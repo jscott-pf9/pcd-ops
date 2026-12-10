@@ -69,7 +69,7 @@ export interface Detail extends Rec {
 
 export const CC: Record<Classification, { label: string; color: string; bg: string; desc: string }> = {
   "memory-pressure": { label: "Memory Pressure", color: "var(--red)",        bg: "var(--red-light)",    desc: "RAM near capacity — risk of OOM" },
-  "cpu-pressure":    { label: "CPU Pressure",    color: "#B45309",           bg: "#FEF3C7",             desc: "Hitting CPU ceiling — consider upsizing" },
+  "cpu-pressure":    { label: "CPU Pressure",    color: "var(--orange)",     bg: "var(--orange-light)", desc: "Hitting CPU ceiling — consider upsizing" },
   "overprovisioned": { label: "Overprovisioned", color: "var(--yellow)",     bg: "var(--yellow-light)", desc: "Low CPU & RAM — candidate for downsizing" },
   "right-sized":     { label: "Right-Sized",     color: "var(--green)",      bg: "var(--green-light)",  desc: "CPU & RAM within expected range" },
   "idle":            { label: "Idle",             color: "var(--gray-500)",   bg: "var(--gray-100)",     desc: "No measurable CPU, RAM, or disk activity" },
@@ -113,7 +113,7 @@ export function pctText(v: number | null | undefined): string {
 export function projColor(v: number | null | undefined, high: number, warn: number): string {
   if (v == null) return "var(--gray-400)";
   if (v >= warn) return "var(--red)";
-  if (v >= high) return "#B45309";
+  if (v >= high) return "var(--orange)";
   return "var(--gray-900)";
 }
 

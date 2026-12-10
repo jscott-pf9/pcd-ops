@@ -1,28 +1,50 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { AlertCircle, ArrowRight, Eye, EyeOff, Lock, User } from "lucide-react";
 import { getSession, login } from "../api/auth";
 import { errorDetail, safeNext } from "../api/client";
 import PcdOpsMark from "../assets/PcdOpsMark";
 
-export function AuthPage({ title, children, width = 380 }: {
-  title: string; children: React.ReactNode; width?: number;
+/** The dark "neon" sign-in frame (as in PCD VDI): the PCD Ops mark beside the card on the
+ *  login page, the card alone for setup. Always dark, whatever the theme. */
+export function AuthPage({ title, eyebrow = "Platform9 Private Cloud Director", sub, hero = false,
+  width = 420, children }: {
+  title: string; eyebrow?: string; sub?: string; hero?: boolean; width?: number; children: React.ReactNode;
 }) {
   return (
-    <div style={{
-      minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center",
-      background: "var(--gray-50)", padding: "1rem",
-    }}>
-      <div className="card" style={{ width, maxWidth: "100%", boxShadow: "var(--shadow-md)" }}>
-        <div className="card-body" style={{ padding: "1.75rem" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "1.25rem" }}>
-            <PcdOpsMark size={32} />
-            <span style={{ fontWeight: 600, fontSize: 16 }}>PCD Ops</span>
-          </div>
-          <h1 style={{ fontSize: 18, margin: "0 0 1rem" }}>{title}</h1>
-          {children}
-        </div>
+    <div className="login-body">
+      <div className="login-bg" aria-hidden="true">
+        <span className="login-orb login-orb-a" />
+        <span className="login-orb login-orb-b" />
+        <span className="login-grid" />
       </div>
+      <main className={`login-shell${hero ? "" : " single"}`}
+        style={hero ? undefined : { gridTemplateColumns: `minmax(0, ${width}px)` }}>
+        {hero && (
+          <section className="login-hero" aria-label="PCD Ops">
+            <div className="login-mark"><PcdOpsMark size={132} /></div>
+            <div className="login-wordmark">PCD Ops</div>
+            <p className="login-tagline">
+              Day-to-day operations for Private Cloud Director: capacity, right-sizing,
+              reclamation and what changed.
+            </p>
+            <div className="login-pills" aria-hidden="true">
+              <span>Inventory</span><span>Capacity</span><span>Right-Sizing</span><span>Reclamation</span>
+            </div>
+          </section>
+        )}
+        <section className="login-panel" aria-labelledby="login-heading">
+          <div className="login-card">
+            {!hero && <div style={{ marginBottom: 14 }}><PcdOpsMark size={40} /></div>}
+            <div className="login-eyebrow">{eyebrow}</div>
+            <h1 className="login-heading" id="login-heading">{title}</h1>
+            {sub && <p className="login-sub">{sub}</p>}
+            <div style={{ marginTop: sub ? 0 : 18 }}>{children}</div>
+          </div>
+          <div className="login-foot">Platform9 · PCD Ops</div>
+        </section>
+      </main>
     </div>
   );
 }
@@ -36,6 +58,8 @@ export default function Login() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [domain, setDomain] = useState("Default");
+  const [editDomain, setEditDomain] = useState(false);
+  const [reveal, setReveal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -47,7 +71,7 @@ export default function Login() {
     setBusy(true);
     setError("");
     try {
-      const res = await login(username, password, domain);
+      const res = await login(username, password, domain.trim() || "Default");
       setPassword("");
       await qc.invalidateQueries();
       navigate(res.setup_required ? "/setup" : next, { replace: true });
@@ -59,31 +83,53 @@ export default function Login() {
   }
 
   return (
-    <AuthPage title="Log in with your PCD account">
-      <form onSubmit={submit}>
-        <div className="form-group" style={{ marginBottom: "0.75rem" }}>
-          <label className="form-label" htmlFor="login-user">Username</label>
-          <input id="login-user" className="form-input" autoComplete="username" autoFocus
-                 value={username} onChange={e => setUsername(e.target.value)} required />
+    <AuthPage hero title="Welcome back" sub="Sign in with your PCD account.">
+      {error && (
+        <div className="login-error" role="alert">
+          <AlertCircle size={16} aria-hidden="true" /><span>{error}</span>
         </div>
-        <div className="form-group" style={{ marginBottom: "0.75rem" }}>
-          <label className="form-label" htmlFor="login-pass">Password</label>
-          <input id="login-pass" className="form-input" type="password" autoComplete="current-password"
-                 value={password} onChange={e => setPassword(e.target.value)} required />
-        </div>
-        <div className="form-group" style={{ marginBottom: "1rem" }}>
-          <label className="form-label" htmlFor="login-domain">Domain</label>
-          <input id="login-domain" className="form-input"
-                 value={domain} onChange={e => setDomain(e.target.value)} />
-        </div>
-        {error && <p className="text-danger" style={{ fontSize: 13, margin: "0 0 0.75rem" }}>{error}</p>}
-        <button type="submit" className="btn btn-primary" disabled={busy} style={{ width: "100%" }}>
-          {busy ? "Logging in…" : "Log in"}
+      )}
+      <form className="login-form" onSubmit={submit}>
+        <label className="login-field">
+          <span className="login-label">Username</span>
+          <span className="login-input-wrap">
+            <User aria-hidden="true" />
+            <input className="login-input" autoComplete="username" autoFocus required spellCheck={false}
+              autoCapitalize="none" value={username} onChange={e => setUsername(e.target.value)} />
+          </span>
+        </label>
+        <label className="login-field">
+          <span className="login-label">Password</span>
+          <span className="login-input-wrap">
+            <Lock aria-hidden="true" />
+            <input className="login-input" type={reveal ? "text" : "password"} autoComplete="current-password"
+              required value={password} onChange={e => setPassword(e.target.value)} />
+            <button className="login-reveal" type="button" aria-pressed={reveal}
+              aria-label={reveal ? "Hide password" : "Show password"} onClick={() => setReveal(r => !r)}>
+              {reveal ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+            </button>
+          </span>
+        </label>
+        {editDomain ? (
+          <label className="login-field">
+            <span className="login-label">Domain</span>
+            <span className="login-input-wrap">
+              <input className="login-input" style={{ paddingLeft: 14 }} autoFocus spellCheck={false}
+                value={domain} onChange={e => setDomain(e.target.value)} />
+            </span>
+          </label>
+        ) : (
+          <div className="login-domain">
+            Domain: <strong>{domain || "Default"}</strong> ·{" "}
+            <button type="button" className="login-link" onClick={() => setEditDomain(true)}>change</button>
+          </div>
+        )}
+        <button className={`login-submit${busy ? " is-loading" : ""}`} type="submit" disabled={busy}>
+          <span>{busy ? "Signing in…" : "Sign in"}</span>
+          <ArrowRight aria-hidden="true" />
         </button>
-        <p className="text-muted" style={{ fontSize: 12, margin: "0.9rem 0 0" }}>
-          You need the admin role in the project PCD Ops was installed into.
-        </p>
       </form>
+      <p className="login-note">You need the admin role in the project PCD Ops was installed into.</p>
     </AuthPage>
   );
 }

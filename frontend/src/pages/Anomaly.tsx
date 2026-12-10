@@ -127,7 +127,7 @@ export default function Anomaly() {
                   </thead>
                   <tbody>
                     {rows.map(f => (
-                      <tr key={f.id} id={`f-${f.id}`} style={f.id === focus ? { background: "var(--blue-light, #eef6fc)" } : undefined}>
+                      <tr key={f.id} id={`f-${f.id}`} style={f.id === focus ? { background: "var(--blue-light)" } : undefined}>
                         <td><span className={`badge ${SEV[f.severity].badge}`}>{f.severity}</span></td>
                         <td>
                           <ItemLink to={detailPath(f.kind === "vm" ? "servers" : "hypervisors", f.resource_id)}>

@@ -222,7 +222,7 @@ function Row({ rec, tenant, onClick }: { rec: Rec; tenant: string; onClick: (e: 
       <td style={{ whiteSpace: "nowrap" }} title={sug && rec.fit ? rec.fit.reason : undefined}>
         {sug ? (
           <>
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: up ? "#B45309" : "var(--green)" }}>
+            <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: up ? "var(--orange)" : "var(--green)" }}>
               {up ? "↑" : "↓"} {sug.name}
             </div>
             <div style={sub}>
@@ -266,7 +266,7 @@ function SummaryCard({ cls, count, total, active, onClick }: {
   const pct = total > 0 ? Math.round(count / total * 100) : 0;
   return (
     <button onClick={onClick} style={{
-      background: active ? cfg.bg : "#fff",
+      background: active ? cfg.bg : "var(--surface)",
       border: `1px solid ${active ? cfg.color : "var(--gray-200)"}`,
       borderRadius: "var(--radius)", padding: "8px 10px",
       textAlign: "left", cursor: "pointer", transition: "all .12s",

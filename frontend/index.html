@@ -3,7 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>PCD Ops</title>
+    <script>
+      /* Theme before first paint (src/theme.ts): this browser's copy of the user's choice, which
+         the app keeps in step with the one saved to their account; none or "system": the OS. */
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem("pcd-ops-theme"); } catch (e) {}
+        if (t !== "light" && t !== "dark") {
+          t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("data-theme", t);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

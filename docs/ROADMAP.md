@@ -148,6 +148,12 @@ PCD hypervisors run node-exporter (`<host-ip>:9388`) and libvirt-exporter (`<hos
 
 Builds on Phase 6: real host load and up to 2 years of history from PCD Ops' own store (`services/metrics_catalog.py`), so idle detection and trends can use long windows. All built: reclamation and warnings (0.7.1), overcommit (0.7.2), capacity and right-sizing (0.7.3). The right-sizing list, drill-down and shaped flavors came later (2026-11-06 and 09, after Phase 9's 0.8.x work) and ship with the next release. What's left is checking it on the lab appliance and a release.
 
+**Look and feel** (after 0.8.0, from PCD VDI)
+- 🧪 **Dark mode:** System, Light or Dark, saved to the user's account (`/api/preferences`, by Keystone user ID) so it follows them to any browser, and applied before first paint. PCD VDI's navy palette as a swap of the same CSS variables; Recharts tooltips, axes and grids follow it; the event footer keeps its own dark scale.
+- 🧪 **User menu** (top right): avatar, user and project, theme switch, Preferences, Sign out (it replaces Log out in the sidebar). **Preferences** page: theme, and the account (user, Keystone URL, project, roles, when the session ends). The password is PCD's: no change-password form.
+- 🧪 **Sign-in:** PCD VDI's dark "neon" page (drifting glow, grid, glass card, password reveal, "Signing in…"), with the PCD Ops mark and wordmark as its hero; Keystone's domain shows as "Domain: Default · change". Setup uses the same frame.
+- 🧪 **Inventory:** the resource tabs have a row of their own and the tenant filter and search sit above the table, so they no longer wrap into each other. The sidebar footer clears the Events & Logs bar (Feedback was hidden under it).
+
 **Reclamation & warnings** (0.7.1; rules in `services/reclamation.py`, page in `pages/reclamation/`)
 - 🧪 One page, tabs Overview · Compute · Storage · Network · Tenants; tab, tenant, minimum age and filter in the URL. The overview totals what could be freed (vCPU, RAM, volume and image storage, IP addresses) and lists warnings. **Export All** on the overview downloads one workbook: a summary sheet and a sheet per category, with the filters applied. Single and bulk delete where it's safe.
 - 🧪 **Compute:** stopped VMs; idle VMs (below); empty server groups (delete). **Orphaned VMs** (warning, report only):

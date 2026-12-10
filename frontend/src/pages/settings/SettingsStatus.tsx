@@ -173,8 +173,8 @@ function AgentPanel() {
         <div style={{
           fontSize: 12,
           color: "var(--red)",
-          background: "var(--red-50, #fff5f5)",
-          border: "1px solid var(--red-100, #fed7d7)",
+          background: "var(--red-light)",
+          border: "1px solid var(--red)",
           borderRadius: 6,
           padding: "8px 10px",
           marginBottom: 12,

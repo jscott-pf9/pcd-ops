@@ -336,7 +336,7 @@ function CategorySection({ cat, items, total, note, ctx, extra }: {
                   const why = meta.cantDelete?.(i);
                   return (
                     <tr key={i.id} title={i.reason}
-                      style={selected.has(i.id) ? { background: "var(--row-selected, rgba(99,102,241,0.08))" } : undefined}>
+                      style={selected.has(i.id) ? { background: "var(--blue-light)" } : undefined}>
                       {removable && (
                         <td><input type="checkbox" checked={selected.has(i.id)} disabled={!!why} onChange={() => toggleOne(i.id)} /></td>
                       )}

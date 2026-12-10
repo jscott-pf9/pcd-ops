@@ -7,6 +7,8 @@ export interface Session {
   project?: string;
   setup_required?: boolean;
   background?: BackgroundState;
+  /** The user's saved theme (Preferences): system, light or dark. */
+  theme?: string;
 }
 
 /** authorized: application credential in use. failed: Keystone refused it (re-authorize).

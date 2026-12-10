@@ -118,7 +118,9 @@ Installs without config.env get the connection from first-run setup (saved in `c
 - `App.tsx` — Router setup (React Router), layout shell with sidebar nav
 - `api/client.ts` — Base fetch wrapper; all API calls use this (sends the CSRF header; redirects 401 → `/login`, setup 409 → `/setup`). Raw `fetch` POSTs must add `CSRF_HEADERS`
 - `api/auth.ts` — Session, login/logout, setup and background-access calls
-- `pages/Login.tsx`, `pages/Setup.tsx` — rendered outside the shell; `AuthGate` in `App.tsx` guards everything else
+- `pages/Login.tsx`, `pages/Setup.tsx` — rendered outside the shell, in the always-dark "neon" sign-in frame (`AuthPage`, as in PCD VDI); `AuthGate` in `App.tsx` guards everything else
+- `theme.ts` — light, dark or the OS setting: `<html data-theme>`, set before first paint by `index.html` from localStorage, which mirrors the choice saved to the user's account (`/api/preferences`, returned with the session). Dark mode is a token swap in `index.css` (`:root[data-theme="dark"]`): use the CSS variables (`--surface`, `--gray-*`, `--orange`…), never hex colours, in components
+- `components/UserMenu.tsx` — top right: user, theme switch, Preferences (`pages/Preferences.tsx`), Sign out
 - `pages/` — One page component per feature domain
 - `components/` — Shared UI (charts, data tables, stat cards). `ChartFrame.tsx` gives a chart its pop-out and copy-as-image (`chartImage.ts`; saves a PNG where the browser can't copy images, i.e. not HTTPS)
 
@@ -139,6 +141,7 @@ Each feature has a backend router and a frontend page:
 | Host, VM and storage metrics | `api/metrics.py` (+ `metrics` merged into `/inventory/hypervisors` and `/inventory/servers`) | Inventory detail pages (`components/MetricsCharts.tsx`, synced `TimeChart`s), `pages/settings/SettingsMetrics.tsx` |
 | Config Changes | `api/drift.py` (`services/drift.py`) | `pages/drift/` (`ChangeLog.tsx`, `model.ts`) |
 | Alerts | `api/alerts.py` (`services/alerts.py`) | `pages/settings/SettingsAlerts.tsx` |
+| Preferences (per user: theme) | `api/preferences.py` (`preferences.json` in the state dir, by Keystone user ID) | `pages/Preferences.tsx`, `components/UserMenu.tsx` |
 | Settings | `api/settings.py` | `pages/settings/Settings.tsx` (one page, tabs in `?tab=`), `pages/settings/*.tsx` |
 | HTTPS certificate | `api/tls.py` (`appliance/tls.py`) | `pages/settings/SettingsHttps.tsx` |
 | System (version/update) | `api/system.py` | `pages/settings/SettingsUpdates.tsx` |

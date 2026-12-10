@@ -19,7 +19,7 @@ describe("right-sizing model", () => {
 
   it("colours projected use and tells up from down", () => {
     expect(projColor(95, 80, 90)).toBe("var(--red)");
-    expect(projColor(85, 80, 90)).toBe("#B45309");
+    expect(projColor(85, 80, 90)).toBe("var(--orange)");
     expect(projColor(40, 80, 90)).toBe("var(--gray-900)");
     const cur = { name: "m", vcpus: 4, ram_mb: 8192 };
     expect(isUpsize(cur, { name: "l", vcpus: 4, ram_mb: 16384 })).toBe(true);

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "./api/client";
-import { getSession, logout } from "./api/auth";
+import { getSession } from "./api/auth";
 import EventFooter from "./components/EventFooter";
+import UserMenu from "./components/UserMenu";
+import { applyTheme, isThemeChoice } from "./theme";
 import {
   AlertTriangle,
   BarChart2,
@@ -12,7 +14,6 @@ import {
   FileText,
   History,
   type LucideIcon,
-  LogOut,
   MessageSquarePlus,
   Network,
   RefreshCw,
@@ -38,6 +39,7 @@ import Jobs from "./pages/Jobs";
 import Topology from "./pages/Topology";
 import Settings from "./pages/settings/Settings";
 import Feedback from "./pages/Feedback";
+import Preferences from "./pages/Preferences";
 import Login from "./pages/Login";
 import Setup from "./pages/Setup";
 
@@ -102,7 +104,7 @@ function sectionContainsActive(sec: NavSection, pathname: string) {
 
 // ── Sidebar ────────────────────────────────────────────────────────────────────
 
-function Sidebar({ user }: { user?: string }) {
+function Sidebar() {
   const loc = useLocation();
   const { data: ver } = useQuery({
     queryKey: ["version"],
@@ -231,16 +233,6 @@ function Sidebar({ user }: { user?: string }) {
           <MessageSquarePlus size={14} />
           <span>Feedback</span>
         </Link>
-        <button
-          className="sidebar-footer-link"
-          onClick={() => logout().finally(() => window.location.assign("/login"))}
-          title={user ? `Logged in as ${user}` : undefined}
-        >
-          <LogOut size={14} />
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            Log out{user ? ` (${user})` : ""}
-          </span>
-        </button>
       </div>
     </nav>
   );
@@ -248,11 +240,12 @@ function Sidebar({ user }: { user?: string }) {
 
 // ── Shell ──────────────────────────────────────────────────────────────────────
 
-function Shell({ backgroundFailed }: { backgroundFailed: boolean }) {
+function Shell({ backgroundFailed, user, project }: { backgroundFailed: boolean; user?: string; project?: string }) {
   const loc = useLocation();
 
   const crumb = (() => {
     if (loc.pathname === "/feedback") return "Feedback";
+    if (loc.pathname === "/preferences") return "Preferences";
     if (loc.pathname.startsWith("/settings")) return "Settings";
     for (const sec of NAV_SECTIONS) {
       for (const item of sec.items) {
@@ -277,6 +270,7 @@ function Shell({ backgroundFailed }: { backgroundFailed: boolean }) {
           <span className="here">{crumb}</span>
         </div>
         <div className="topbar-spacer" />
+        {user && <UserMenu user={user} project={project} />}
       </header>
       {backgroundFailed && (
         <div role="alert" style={{
@@ -306,6 +300,7 @@ function Shell({ backgroundFailed }: { backgroundFailed: boolean }) {
           <Route path="/anomaly"           element={<Anomaly />}         />
           <Route path="/logs"              element={<Logs />}            />
           <Route path="/feedback"              element={<Feedback />}            />
+          <Route path="/preferences"           element={<Preferences />}         />
           <Route path="/settings"              element={<Settings />}            />
           <Route path="/settings/:tab"         element={<SettingsRedirect />}    />
         </Routes>
@@ -331,6 +326,9 @@ function AuthGate() {
     queryFn: getSession,
     refetchInterval: 60_000,
   });
+  // The theme saved to the account wins over this browser's copy (another browser may have changed it)
+  const savedTheme = session?.theme;
+  useEffect(() => { if (isThemeChoice(savedTheme)) applyTheme(savedTheme); }, [savedTheme]);
   if (isError) return <div className="empty"><div className="empty-title">PCD Ops isn't responding</div></div>;
   if (!session) return null;
   if (!session.connection_configured) return <Navigate to="/setup" replace />;
@@ -341,8 +339,8 @@ function AuthGate() {
   return (
     <>
       <div className="app">
-        <Sidebar user={session.user} />
-        <Shell backgroundFailed={session.background === "failed"} />
+        <Sidebar />
+        <Shell backgroundFailed={session.background === "failed"} user={session.user} project={session.project} />
       </div>
       <EventFooter />
     </>

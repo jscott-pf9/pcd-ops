@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.api import preferences
 from app.appliance import connection as pcd
 from app.appliance import keystone, web_auth
 from app.services import openstack as os_service
@@ -71,4 +72,5 @@ async def session(request: Request):
         "project": tok.project_name or conn.project_label,
         "setup_required": not os_service.setup_complete(),
         "background": os_service.background_status()["state"],
+        "theme": preferences.get(tok.user_id)["theme"],
     }

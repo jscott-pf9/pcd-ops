@@ -881,7 +881,7 @@ interface CapacityReport {
   cluster: any; tenants: ReportTenant[]; ai_analysis: string | null; email_sent_to: string | null;
 }
 
-const CHART_COLORS = ["var(--blue-primary)","var(--purple)","var(--green)","#B45309","var(--red)","#0891B2"];
+const CHART_COLORS = ["var(--blue-primary)","var(--purple)","var(--green)","var(--orange)","var(--red)","#0891B2"];
 
 function CapacityReportModal({ reportId, onClose }: { reportId: string; onClose: () => void }) {
   const { data: report, isLoading } = useQuery<CapacityReport>({
@@ -934,7 +934,7 @@ function CapacityReportModal({ reportId, onClose }: { reportId: string; onClose:
       padding: "32px 16px", overflowY: "auto",
     }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div style={{
-        background: "#fff", borderRadius: 12, width: "100%", maxWidth: 1100,
+        background: "var(--surface)", borderRadius: 12, width: "100%", maxWidth: 1100,
         boxShadow: "0 24px 60px rgba(0,0,0,.25)", overflow: "hidden",
       }}>
         {/* Header */}

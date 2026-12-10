@@ -97,15 +97,17 @@ export default function Inventory() {
         </div>
       )}
 
-      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8, flexWrap: "wrap" }}>
-        <div className="tabs" style={{ marginBottom: 0, flex: 1, flexWrap: "wrap" }}>
-          {TAB_ORDER.map(k => (
-            <button key={k} className={`tab${tab === k ? " active" : ""}`}
-              onClick={() => set({ tab: k, q: "", tenant: "", type: "" })}>
-              {KINDS[k].label}
-            </button>
-          ))}
-        </div>
+      {/* Resource tabs get a row of their own; the filters sit above the table, so neither wraps
+          into the other */}
+      <div className="tabs" style={{ flexWrap: "wrap" }}>
+        {TAB_ORDER.map(k => (
+          <button key={k} className={`tab${tab === k ? " active" : ""}`}
+            onClick={() => set({ tab: k, q: "", tenant: "", type: "" })}>
+            {KINDS[k].label}
+          </button>
+        ))}
+      </div>
+      <div className="toolbar">
         {KINDS[tab].tenantField && (
           <select className="form-select" value={tenantFilter} onChange={e => set({ tenant: e.target.value })}
             style={{ fontSize: 12, height: "auto", width: "auto" }}>
@@ -113,8 +115,8 @@ export default function Inventory() {
             {tenantList.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         )}
-        <input className="form-input" placeholder="Filter…" value={search}
-          onChange={e => set({ q: e.target.value })} style={{ width: 200, fontSize: 12 }} />
+        <input className="form-input" placeholder="Filter…" value={search} aria-label="Filter"
+          onChange={e => set({ q: e.target.value })} style={{ width: 220, fontSize: 12 }} />
       </div>
 
       <Table data={list.data} isLoading={list.isLoading} search={search} tenantFilter={tenantFilter} ctx={ctx} />

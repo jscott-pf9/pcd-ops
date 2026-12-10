@@ -34,7 +34,7 @@ function MiniMarkdown({ text }: { text: string }) {
     while ((m = re.exec(s)) !== null) {
       if (m.index > last) parts.push(s.slice(last, m.index));
       if (m[1] !== undefined) parts.push(<strong key={`${key}-b${i++}`}>{m[1]}</strong>);
-      else parts.push(<code key={`${key}-c${i++}`} style={{ background: "#ede9fa", borderRadius: 3, padding: "0 3px", fontSize: "0.9em" }}>{m[2]}</code>);
+      else parts.push(<code key={`${key}-c${i++}`} style={{ background: "var(--purple-light)", borderRadius: 3, padding: "0 3px", fontSize: "0.9em" }}>{m[2]}</code>);
       last = re.lastIndex;
     }
     if (last < s.length) parts.push(s.slice(last));
@@ -184,7 +184,7 @@ function LiveLogs() {
       </div>
 
       {nlAnswer && (
-        <div className="card card-body" style={{ marginBottom: 12, fontSize: 13, background: "#faf7ff", borderColor: "var(--purple)" }}>
+        <div className="card card-body" style={{ marginBottom: 12, fontSize: 13, background: "var(--purple-light)", borderColor: "var(--purple)" }}>
           <div style={{ fontWeight: 600, color: "var(--purple)", marginBottom: 5, display: "flex", alignItems: "center", gap: 5 }}>
             <Sparkles size={12} /> AI Answer
           </div>

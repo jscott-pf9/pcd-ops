@@ -20,6 +20,7 @@ from app.api import (
     jobs,
     logs,
     metrics,
+    preferences,
     reclamation,
     reports,
     rightsizing,
@@ -97,6 +98,7 @@ for router in (
     alerts.router,
     drift.router,
     tls.router,
+    preferences.router,
 ):
     app.include_router(router, prefix="/api")
 

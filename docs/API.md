@@ -61,6 +61,7 @@ Trigger a manual collection with `POST /api/agent/trigger` to populate it.
 - [Logs](#logs)
 - [Metrics](#metrics)
 - [Misc](#misc)
+- [Preferences](#preferences)
 - [Reclamation](#reclamation)
 - [Reports](#reports)
 - [Rightsizing](#rightsizing)
@@ -1063,6 +1064,32 @@ key never leaves the appliance. Replacing a working key needs replace=true.
 Unauthenticated and cheap (no PCD calls), for the catalog's probe (APPLIANCE_STANDARD §6).
 
 setup_required: no admin has authorized background access, or it stopped working.
+
+**Response:** 200 — Successful Response  
+
+---
+
+## Preferences
+
+### **GET** `/api/preferences`
+
+Your preferences, and who you are signed in as (user, project, roles, when the PCD token
+
+and the session end).
+
+**Response:** 200 — Successful Response  
+
+---
+
+### **PUT** `/api/preferences`
+
+Save your preferences (only the fields sent).
+
+**Request body** (`application/json`)
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `theme` | string | no | — | Theme |
 
 **Response:** 200 — Successful Response  
 

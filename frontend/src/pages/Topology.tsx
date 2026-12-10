@@ -52,7 +52,7 @@ function BaseNode({ emoji, title, subtitle, status, selected, orphan, children }
     : color;
   return (
     <div style={{
-      background: isUnattachedOrphan ? "var(--yellow-light)" : "#fff",
+      background: isUnattachedOrphan ? "var(--yellow-light)" : "var(--surface)",
       border: `${isStoppedOrphan ? "2px dashed" : "2px solid"} ${borderColor}`,
       borderRadius: 8,
       padding: "8px 12px",
@@ -308,7 +308,7 @@ function TopologyGraph() {
       <div style={{
         position: "absolute", top: 12, left: 12, zIndex: 10,
         display: "flex", gap: 8, alignItems: "center",
-        background: "#fff", padding: "6px 10px", borderRadius: 6,
+        background: "var(--surface)", padding: "6px 10px", borderRadius: 6,
         border: "1px solid var(--gray-200)", boxShadow: "var(--shadow-sm)",
       }}>
         <span style={{ fontSize: 12, color: "var(--gray-500)", fontWeight: 600 }}>Tenant</span>
@@ -416,7 +416,7 @@ function DetailPanel({ node, tenants, onClose }: { node: any; tenants: Map<strin
   return (
     <div style={{
       position: "absolute", top: 12, right: 12, zIndex: 10,
-      background: "#fff", border: "1px solid var(--gray-200)",
+      background: "var(--surface)", border: "1px solid var(--gray-200)",
       borderRadius: 8, width: 240, boxShadow: "var(--shadow-md)",
       fontSize: 12,
     }}>

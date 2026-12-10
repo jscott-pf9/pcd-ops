@@ -36,7 +36,7 @@ export default function TimeChart({ data, series, format, days, syncId, height =
           isAnimationActive={false}
           cursor={{ stroke: "var(--gray-400)", strokeDasharray: "3 3" }}
           content={({ active, payload, label }) => active && payload?.length ? (
-            <div style={{ background: "#fff", border: "1px solid var(--gray-200)", borderRadius: 6,
+            <div style={{ background: "var(--surface)", border: "1px solid var(--gray-200)", borderRadius: 6,
               boxShadow: "var(--shadow-md)", padding: "6px 9px", fontSize: 11 }}>
               <div style={{ color: "var(--gray-500)", marginBottom: 3 }}>{timeLabel(Number(label))}</div>
               {series.map(s => {

@@ -412,7 +412,7 @@ function AiAnalysis({ text, resources }: AiAnalysisProps) {
                 <span style={{ fontWeight: 600, fontSize: 13, color: "var(--gray-900)" }}>{label}</span>
                 <span style={{
                   fontSize: 11, fontWeight: 700, color: s.color,
-                  background: "#fff", padding: "1px 7px", borderRadius: 99,
+                  background: "var(--surface)", padding: "1px 7px", borderRadius: 99,
                   border: `1px solid ${s.color}`,
                 }}>
                   {s.icon} {s.label}
