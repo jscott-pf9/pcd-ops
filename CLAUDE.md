@@ -127,7 +127,7 @@ Each feature has a backend router and a frontend page:
 
 | Domain | Backend | Frontend |
 |---|---|---|
-| Reclamation & Warnings | `api/reclamation.py` (rules in `services/reclamation.py`) | `pages/reclamation/` (`model.ts` categories, `columns.tsx`, `Reclamation.tsx`) |
+| Reclamation & Warnings | `api/reclamation.py` (rules in `services/reclamation.py`; `POST /reclamation/deleted_owner/cleanup` checks deleted tenants' network objects again against PCD before cleaning them up) | `pages/reclamation/` (`model.ts` categories, `columns.tsx`, `Reclamation.tsx`) |
 | Capacity Planning | `api/capacity.py` (overcommit rules in `services/overcommit.py`) | `pages/Capacity.tsx`, `pages/overcommit/` (Overcommit), `pages/CapacityPlans.tsx` |
 | Inventory | `api/inventory.py` | `pages/Inventory.tsx` (tabs), `pages/inventory/` (`kinds.ts` registry, `tables/`, `details/` pages at `/inventory/<kind>/<id>`, `exports.ts` for CSV and Export All; live properties from `GET /inventory/{kind}/{id}/details` with the user's token) |
 | Snapshot Management | `api/snapshots.py` | `pages/Snapshots.tsx` |

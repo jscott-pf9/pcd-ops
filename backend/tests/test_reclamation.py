@@ -195,7 +195,7 @@ def deleted_owner(**kw):
     return r.deleted_owner_network(**args)
 
 
-def test_external_network_of_deleted_tenant_a_live_router_uses_is_high():
+def test_external_network_of_deleted_tenant_a_live_router_uses_is_in_use():
     """The lab case: provider-net-vlan20's tenant was deleted; vdi-router (tenant vdi) has
     its gateway on it, and an RBAC rule opens it to every tenant."""
     out = deleted_owner(
@@ -213,7 +213,8 @@ def test_external_network_of_deleted_tenant_a_live_router_uses_is_high():
                "action": "access_as_external", "target_project_id": "*"}])
     assert len(out) == 1   # the subnet and ports are shown under the network, not again
     n = out[0]
-    assert (n["resource"], n["severity"], n["segmentation_id"]) == ("network", "high", 20)
+    assert (n["resource"], n["verdict"], n["segmentation_id"]) == ("network", "in_use", 20)
+    assert n["evidence"] == "external network; a live tenant's router"
     assert n["rbac"] == [{"action": "access_as_external", "target_project_id": "*"}]
     assert n["subnets"][0]["cidr"] == "172.20.0.0/24"
     assert [(d["kind"], d["name"], d["project_id"], d["ips"]) for d in n["dependents"]] == [
@@ -221,16 +222,41 @@ def test_external_network_of_deleted_tenant_a_live_router_uses_is_high():
     assert '"undefined"' in n["reason"] and "can't change a network's owner" in n["remediation"]
 
 
-def test_deleted_tenant_network_with_only_dhcp_and_metadata_is_low():
+def test_deleted_tenant_network_with_only_dhcp_and_metadata_is_orphaned():
     out = deleted_owner(networks=[net("n")],
                         ports=[port("d", owner="network:dhcp", device="x", net="n",
                                     status="ACTIVE", project_id=GONE),
                                port("m", owner="network:distributed", device="y", net="n",
                                     project_id=GONE)])
-    assert [(i["severity"], i["dependents"]) for i in out] == [("low", [])]
-    # a down, unowned leftover port of the same tenant doesn't make it high either
+    assert [(i["verdict"], i["evidence"], i["dependents"]) for i in out] == [
+        ("orphaned", "nothing uses it", [])]
+    # an unbound leftover port doesn't make it in use either
     out = deleted_owner(networks=[net("n")], ports=[port("u", net="n", project_id=GONE)])
-    assert out[0]["severity"] == "low" and len(out[0]["dependents"]) == 1
+    assert (out[0]["verdict"], out[0]["evidence"]) == ("orphaned", "not attached to anything")
+
+
+def test_vm_port_is_in_use_while_its_vm_exists_even_stopped():
+    def verdict(servers):
+        return deleted_owner(networks=[net("n")], servers=servers,
+                             ports=[port("p", owner="compute:nova", device="vm", net="n",
+                                         project_id=GONE)])[0]
+    stopped = verdict([srv("vm", status="SHUTOFF", name="db", project_id=GONE)])
+    assert (stopped["verdict"], stopped["evidence"]) == ("in_use", "VM db exists (SHUTOFF)")
+    gone = verdict([])
+    assert (gone["verdict"], gone["evidence"]) == ("orphaned", "its VM is gone")
+
+
+def test_deleted_tenants_idle_router_does_not_keep_its_network_in_use():
+    """A deleted tenant's router on its own network: both orphaned, cleaned up in one go."""
+    out = {i["id"]: i for i in deleted_owner(
+        networks=[net("n")],
+        routers=[{"id": "rt", "name": "old", "status": "ACTIVE", "project_id": GONE,
+                  "gateway": True, "gateway_network_id": "ext"}],
+        ports=[port("if", owner="network:router_interface", device="rt", net="n",
+                    status="ACTIVE", project_id=GONE),
+               port("vmp", owner="compute:nova", device="vm-gone", net="n", project_id=GONE)])}
+    assert (out["n"]["verdict"], out["rt"]["verdict"]) == ("orphaned", "orphaned")
+    assert out["rt"]["evidence"] == "no VMs on n"
 
 
 def test_live_tenants_objects_are_never_listed():
@@ -241,36 +267,49 @@ def test_live_tenants_objects_are_never_listed():
     assert out == []
 
 
-def test_deleted_tenant_router_port_security_group_and_floating_ip():
+def test_security_groups_in_use_referenced_or_blocked():
+    sgs = [{"id": "named", "name": "web", "project_id": GONE},
+           {"id": "rule-ref", "name": "db", "project_id": GONE},
+           {"id": "live-sg", "name": "app", "project_id": "live", "remote_group_ids": ["rule-ref"]},
+           {"id": "stuck", "name": "old", "project_id": GONE},
+           {"id": "idle", "name": "default", "project_id": GONE}]
+    ports = [port("vmp", owner="compute:nova", device="vm1", net="x", project_id="live",
+                  security_group_ids=["named"]),
+             port("leftover", owner="compute:nova", device="vm-gone", net="x", project_id="live",
+                  security_group_ids=["stuck"])]
+    out = {i["id"]: i for i in deleted_owner(
+        security_groups=sgs, ports=ports, servers=[srv("vm1", name="web1", project_id="live")])}
+    assert (out["named"]["verdict"], out["named"]["evidence"]) == (
+        "in_use", "VM web1 exists (ACTIVE)")
+    assert (out["rule-ref"]["verdict"], out["rule-ref"]["evidence"]) == (
+        "in_use", "a rule of group app names it")
+    assert (out["stuck"]["verdict"], out["stuck"]["blocked"]) == (
+        "orphaned", "1 orphaned port still have it: clean those up first")
+    assert (out["idle"]["verdict"], out["idle"]["blocked"]) == ("orphaned", None)
+
+
+def test_deleted_tenant_router_port_and_floating_ip():
     servers = [srv("vm1", name="web", project_id="live")]
     ports = [port("if", owner="network:router_interface", device="rt", net="vmnet",
                   project_id=GONE),
              port("vmp", owner="compute:nova", device="vm1", net="vmnet", status="ACTIVE",
-                  project_id="live", security_group_ids=["sg-used"]),
+                  project_id="live"),
              port("stray", owner="compute:nova", device="vm-x", net="vmnet", project_id=GONE)]
     out = {i["id"]: i for i in deleted_owner(
         networks=[net("vmnet", project="live")], servers=servers, ports=ports,
         routers=[{"id": "rt", "name": "old-router", "status": "ACTIVE", "project_id": GONE,
                   "gateway": False}],
-        security_groups=[{"id": "sg-used", "name": "web", "project_id": GONE},
-                         {"id": "sg-idle", "name": "default", "project_id": GONE}],
         fips=[{"id": "f1", "floating_ip_address": "203.0.113.5", "project_id": GONE,
                "port_id": None, "router_id": "rt"}])}
-    assert set(out) == {"rt", "stray", "sg-used", "sg-idle", "f1"}   # "if" is under its router
-    assert out["rt"]["severity"] == "high"          # its interface's network has VMs
+    assert set(out) == {"rt", "stray", "f1"}   # "if" is under its router
+    assert (out["rt"]["verdict"], out["rt"]["evidence"]) == (
+        "in_use", "VMs on vmnet route through it")   # a live tenant's VM goes through it
     assert [(d["kind"], d["vms"]) for d in out["rt"]["dependents"] if d["kind"] == "network"] \
-        == [("network", 2)]
-    assert out["sg-used"]["severity"] == "high"
-    dep = out["sg-used"]["dependents"][0]
-    assert (dep["kind"], dep["name"], dep["project_id"]) == ("vm", "web", "live")
-    assert (out["sg-idle"]["severity"], out["f1"]["severity"], out["stray"]["severity"]) == (
-        "low", "low", "low")
-    # high ones first
-    assert [i["severity"] for i in deleted_owner(
-        networks=[net("vmnet", project="live")], servers=servers, ports=ports,
-        security_groups=[{"id": "sg-used", "name": "web", "project_id": GONE},
-                         {"id": "sg-idle", "name": "default", "project_id": GONE}])] == [
-        "high", "low", "low", "low"]
+        == [("network", 1)]
+    assert (out["f1"]["verdict"], out["stray"]["verdict"]) == ("orphaned", "orphaned")
+    # in use first, then in cleanup order
+    assert [(i["verdict"], i["resource"]) for i in out.values()] == [
+        ("in_use", "router"), ("orphaned", "floating_ip"), ("orphaned", "port")]
 
 
 def test_deleted_tenants_count_what_they_left():
@@ -506,3 +545,64 @@ def test_delete_volume_refuses_glance_store_volumes_unless_image_confirmed_gone(
         res = admin.delete(f"/api/reclamation/volumes/{vid}", headers=CSRF)
         assert res.status_code == 409 and "breaks the image" in res.json()["detail"]
     assert fake_conn == [("delete_volume", "plain"), ("delete_volume", "leak")]
+
+
+def test_clean_up_deleted_tenants_network_checks_again_then_cleans_in_order(admin, monkeypatch):
+    from app.api import reclamation as api
+    from app.main import app
+    from app.services.openstack import user_connection
+
+    def row(id, resource, verdict="orphaned", deps=(), project=GONE, blocked=None, **kw):
+        return {"id": id, "name": id, "project_id": project, "resource": resource,
+                "verdict": verdict, "evidence": "x", "blocked": blocked,
+                "dependents": list(deps), **kw}
+
+    gw = {"kind": "router_gateway", "id": "old-rt", "port_id": "gwp"}
+    rif = {"kind": "router_interface", "id": "old-rt", "port_id": "rifp"}
+    vm_gone = {"kind": "vm", "id": "vm-x", "port_id": "vmp"}
+    fip_port = {"kind": "floating_ip", "id": "fip9", "port_id": "fp"}
+    listed = [row("net", "network", deps=[gw, rif, vm_gone, fip_port]),
+              row("fip", "floating_ip"), row("rt", "router", gateway_network_id="ext",
+                                             deps=[{"kind": "network", "port_id": "ifp"}]),
+              row("busy", "port"), row("stuck", "security_group"),
+              row("back", "port", project="p-back"),
+              row("shown-in-use", "network", verdict="in_use")]
+    db.cache_set("reclamation:candidates", {"deleted_owner_network": listed})
+    now = {r["id"]: r for r in listed}
+    now["busy"] = {**now["busy"], "verdict": "in_use", "evidence": "VM web exists (ACTIVE)"}
+    now["stuck"] = {**now["stuck"],
+                    "blocked": "1 orphaned port still have it: clean those up first"}
+    loads = []
+    monkeypatch.setattr(api, "_live_orphans", lambda conn, gone: loads.append(1) or now)
+    monkeypatch.setattr(api.collector, "deleted_projects", lambda conn, ids: ids - {"p-back"})
+
+    calls = []
+    class Net:
+        def __getattr__(self, name):
+            return lambda *a, **kw: calls.append((name, *a, *sorted(kw.items())))
+    app.dependency_overrides[user_connection] = lambda: NS(network=Net())
+    try:
+        res = admin.post("/api/reclamation/deleted_owner/cleanup", headers=CSRF, json={
+            "ids": ["net", "rt", "fip", "busy", "stuck", "back", "shown-in-use", "unknown"]})
+    finally:
+        app.dependency_overrides.pop(user_connection, None)
+    body = res.json()
+    assert res.status_code == 200 and body["cleaned"] == ["fip", "rt", "net"]
+    assert {f["id"]: f["error"] for f in body["failed"]} == {
+        "shown-in-use": "Not listed as orphaned at the last collection",
+        "unknown": "Not listed as orphaned at the last collection",
+        "back": "Keystone has its tenant again",
+        "busy": "In use now: VM web exists (ACTIVE)",
+        "stuck": "1 orphaned port still have it: clean those up first"}
+    assert calls == [
+        ("delete_ip", "fip"),
+        ("remove_interface_from_router", "rt", ("port_id", "ifp")),
+        ("update_router", "rt", ("external_gateway_info", {})),
+        ("delete_router", "rt"),
+        ("update_router", "old-rt", ("external_gateway_info", {})),
+        ("remove_interface_from_router", "old-rt", ("port_id", "rifp")),
+        ("delete_port", "vmp", ("ignore_missing", True)),
+        ("delete_ip", "fip9", ("ignore_missing", True)),
+        ("delete_network", "net"),
+    ]
+    assert len(loads) == 4   # once, then again when a phase starts after a delete

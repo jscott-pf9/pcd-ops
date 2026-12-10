@@ -236,9 +236,9 @@ const ORPHAN_LABEL: Record<string, string> = { unknown: "unknown to PCD", missin
 function summarizeKinds(cat: CategoryKey, items: any[]): string {
   if (cat === "deleted_tenants") return `${items.reduce((n, i) => n + (i.total ?? 0), 0)} resources left`;
   if (cat === "deleted_owner_network") {
-    const high = items.filter(i => i.severity === "high").length;
+    const used = items.filter(i => i.verdict === "in_use").length;
     const kinds = [...new Set(items.map(i => (RESOURCE[i.resource]?.[0] ?? i.resource).toLowerCase()))].join(", ");
-    return `${high} in use; ${kinds}; hidden from PCD's UI`;
+    return `${used} in use, ${items.length - used} orphaned; ${kinds}; hidden from PCD's UI`;
   }
   const counts: Record<string, number> = {};
   items.forEach(i => { counts[i.kind] = (counts[i.kind] ?? 0) + 1; });
@@ -255,19 +255,34 @@ function CategorySection({ cat, items, total, note, ctx, extra }: {
   const { sorted, sort, toggle } = useSort<any>(items);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
-  const deletable = items.filter(i => meta.deletePath && !meta.cantDelete?.(i));
+  const removable = !!(meta.deletePath || meta.cleanupPath);
+  const verb = meta.cleanupPath ? "Clean up" : "Delete";
+  const deletable = items.filter(i => removable && !meta.cantDelete?.(i));
   const chosen = deletable.filter(i => selected.has(i.id));
   const cols = COLUMNS[cat];
 
   async function reclaim(list: any[]) {
     const names = list.slice(0, 10).map(i => `• ${i.name ?? i.id}`).join("\n") + (list.length > 10 ? `\n…and ${list.length - 10} more` : "");
-    if (!confirm(`Permanently delete ${list.length} ${meta.noun}${list.length === 1 ? "" : "s"}?${confirmNote(cat, list)}\n\n${names}\n\nThis cannot be undone.`)) return;
+    if (!confirm(`Permanently ${verb.toLowerCase()} ${list.length} ${meta.noun}${list.length === 1 ? "" : "s"}?${confirmNote(cat, list)}\n\n${names}\n\nThis cannot be undone.`)) return;
     setBusy(true);
-    const results = await Promise.allSettled(list.map(i =>
-      apiFetch(`/reclamation/${meta.deletePath}/${encodeURIComponent(i.id)}`, { method: "DELETE" })));
+    let done: Set<string>, failed: string[];
+    if (meta.cleanupPath) {
+      // One request: the server checks each against PCD again and cleans them up in order
+      try {
+        const res = await apiFetch<{ cleaned: string[]; failed: { id: string; name: string; error: string }[] }>(
+          `/reclamation/${meta.cleanupPath}`, { method: "POST", body: JSON.stringify({ ids: list.map(i => i.id) }) });
+        done = new Set(res.cleaned);
+        failed = res.failed.map(f => `${f.name}: ${f.error}`);
+      } catch (e) {
+        done = new Set(); failed = [errorDetail(e)];
+      }
+    } else {
+      const results = await Promise.allSettled(list.map(i =>
+        apiFetch(`/reclamation/${meta.deletePath}/${encodeURIComponent(i.id)}`, { method: "DELETE" })));
+      done = new Set(list.filter((_, n) => results[n].status === "fulfilled").map(i => i.id));
+      failed = results.flatMap((r, n) => (r.status === "rejected" ? [`${list[n].name ?? list[n].id}: ${errorDetail(r.reason)}`] : []));
+    }
     setBusy(false);
-    const done = new Set(list.filter((_, n) => results[n].status === "fulfilled").map(i => i.id));
-    const failed = results.flatMap((r, n) => (r.status === "rejected" ? [`${list[n].name ?? list[n].id}: ${errorDetail(r.reason)}`] : []));
     if (failed.length) alert(`${failed.length} of ${list.length} failed:\n${failed.join("\n")}`);
     qc.setQueryData<Data>(KEY, old => (old ? { ...old, [cat]: old[cat].filter((i: any) => !done.has(i.id)) } : old));
     setSelected(new Set());
@@ -290,7 +305,7 @@ function CategorySection({ cat, items, total, note, ctx, extra }: {
         {chosen.length > 0 && (
           <button className="btn btn-danger btn-sm" disabled={busy} onClick={() => reclaim(chosen)}
             style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <Trash2 size={12} /> Delete {chosen.length} selected
+            <Trash2 size={12} /> {verb} {chosen.length} selected
           </button>
         )}
       </div>
@@ -306,14 +321,14 @@ function CategorySection({ cat, items, total, note, ctx, extra }: {
             <table>
               <thead>
                 <tr>
-                  {meta.deletePath && (
+                  {removable && (
                     <th style={{ width: 32 }}>
                       <input type="checkbox" checked={allOn} disabled={!deletable.length}
                         onChange={() => setSelected(allOn ? new Set() : new Set(deletable.map(i => i.id)))} />
                     </th>
                   )}
                   {cols.map(c => <SortHeader key={c.label} label={c.label} field={c.sort} sort={sort} toggle={toggle} />)}
-                  {meta.deletePath && <th style={{ width: 44 }} />}
+                  {removable && <th style={{ width: 44 }} />}
                 </tr>
               </thead>
               <tbody>
@@ -322,13 +337,13 @@ function CategorySection({ cat, items, total, note, ctx, extra }: {
                   return (
                     <tr key={i.id} title={i.reason}
                       style={selected.has(i.id) ? { background: "var(--row-selected, rgba(99,102,241,0.08))" } : undefined}>
-                      {meta.deletePath && (
+                      {removable && (
                         <td><input type="checkbox" checked={selected.has(i.id)} disabled={!!why} onChange={() => toggleOne(i.id)} /></td>
                       )}
                       {cols.map(c => <td key={c.label}>{c.render(i, ctx)}</td>)}
-                      {meta.deletePath && (
+                      {removable && (
                         <td>
-                          <button className="btn btn-sm btn-danger" disabled={busy || !!why} title={why ?? `Delete ${meta.noun}`}
+                          <button className="btn btn-sm btn-danger" disabled={busy || !!why} title={why ?? `${verb} ${meta.noun}`}
                             onClick={() => reclaim([i])}>
                             <Trash2 size={13} />
                           </button>
@@ -362,6 +377,9 @@ function confirmNote(cat: CategoryKey, list: any[]): string {
   switch (cat) {
     case "unused_routers": return "\nInterfaces are detached and the gateway cleared first.";
     case "unused_networks": return "\nTheir subnets are deleted too.";
+    case "deleted_owner_network":
+      return "\nEach is checked against PCD again first: its tenant still deleted, nothing using it."
+        + "\nNetworks and subnets go with their orphaned ports; deleted tenants' idle routers are detached first.";
     case "stopped_servers": return "\nAttached volumes stay.";
     case "unused_images":
       return list.some(i => i.snapshot_type === "volume-backed")

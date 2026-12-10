@@ -4,8 +4,10 @@ from collections.abc import Callable
 import openstack.connection
 from fastapi import APIRouter, Depends, HTTPException
 from openstack import exceptions as os_exc
+from pydantic import BaseModel
 
-from app.services import db
+from app.agent import collector
+from app.services import db, reclamation
 from app.services.db import cache_get
 from app.services.openstack import user_connection
 
@@ -181,3 +183,137 @@ async def delete_image(image_id: str,
         conn.image.delete_image(image_id)
         return img.name
     return await _reclaim("image_delete", "Delete image", image_id, act, {"deleted": image_id})
+
+
+# ── Network resources of deleted tenants ──────────────────────────────────────────
+
+class CleanupRequest(BaseModel):
+    ids: list[str]
+
+
+def _live_orphans(conn, gone: set[str]) -> dict[str, dict]:
+    """The deleted tenants' network objects as PCD has them now, by the collector's rules."""
+    n = conn.network
+    return {i["id"]: i for i in reclamation.deleted_owner_network(
+        gone,
+        [reclamation.network_record(x) for x in n.networks()],
+        [reclamation.subnet_record(x) for x in n.subnets()],
+        [reclamation.router_record(x) for x in n.routers()],
+        [reclamation.port_record(x) for x in n.ports()],
+        [reclamation.security_group_record(x) for x in n.security_groups()],
+        [reclamation.fip_record(x) for x in n.ips()],
+        [reclamation.rbac_record(x) for x in n.rbac_policies()],
+        [reclamation.server_record(x) for x in conn.compute.servers(all_projects=True)])}
+
+
+def _clear(conn, d: dict, subnet_id: str | None = None) -> None:
+    """Take an orphaned dependent off a network or subnet: detach a router (its interface on
+    the subnet, or its gateway), release a floating IP, or delete a port."""
+    n = conn.network
+    if d["kind"] == "router_interface":
+        if subnet_id:
+            n.remove_interface_from_router(d["id"], subnet_id=subnet_id)
+        else:
+            n.remove_interface_from_router(d["id"], port_id=d["port_id"])
+    elif d["kind"] == "router_gateway":
+        n.update_router(d["id"], external_gateway_info={})
+    elif d["kind"] == "floating_ip":
+        n.delete_ip(d["id"], ignore_missing=True)
+    else:
+        n.delete_port(d["port_id"], ignore_missing=True)
+
+
+def _clean(conn, it: dict) -> None:
+    n = conn.network
+    match it["resource"]:
+        case "floating_ip":
+            n.delete_ip(it["id"])
+        case "port":
+            d = it["dependents"][0] if it["dependents"] else None
+            if d and d["kind"] == "floating_ip":   # Neutron deletes these with their IP only
+                n.delete_ip(d["id"], ignore_missing=True)
+            else:
+                n.delete_port(it["id"])
+        case "router":
+            for d in it["dependents"]:
+                if d["kind"] == "network":
+                    n.remove_interface_from_router(it["id"], port_id=d["port_id"])
+            if it.get("gateway_network_id"):
+                n.update_router(it["id"], external_gateway_info={})
+            n.delete_router(it["id"])
+        case "subnet":
+            for d in it["dependents"]:
+                _clear(conn, d, subnet_id=it["id"])
+            n.delete_subnet(it["id"])
+        case "network":
+            for d in it["dependents"]:
+                _clear(conn, d)
+            n.delete_network(it["id"])
+        case "security_group":
+            n.delete_security_group(it["id"])
+
+
+def _clean_up(conn, ids: list[str]) -> dict:
+    data, _ = cache_get("reclamation:candidates")
+    listed = {i["id"]: i for i in (data or {}).get("deleted_owner_network") or []}
+    out: dict = {"cleaned": [], "failed": []}
+
+    def failed(i: str, name: str, why: str) -> None:
+        out["failed"].append({"id": i, "name": name, "error": why})
+        db.event_log("deleted_owner_cleanup", f"Clean up {name} failed", level="error",
+                     detail=why, component="Reclamation")
+
+    wanted = []
+    for i in dict.fromkeys(ids):
+        it = listed.get(i)
+        if not it or it["verdict"] != "orphaned":
+            failed(i, (it or {}).get("name") or i[:8],
+                   "Not listed as orphaned at the last collection")
+        else:
+            wanted.append(it)
+    if not wanted:
+        return out
+    gone = collector.deleted_projects(conn, {it["project_id"] for it in wanted})
+    wanted.sort(key=lambda it: reclamation.CLEANUP_ORDER.index(it["resource"]))
+    live, phase, dirty = None, None, False
+    for it in wanted:
+        label = reclamation.RESOURCE_LABEL[it["resource"]]
+        name = f"{label} {it['name']}"
+        if it["project_id"] not in gone:
+            failed(it["id"], name, "Keystone has its tenant again")
+            continue
+        # PCD as it is now; again when a phase starts after deletes (a port cleaned up can
+        # unblock a security group)
+        if live is None or (dirty and it["resource"] != phase):
+            live, dirty = _live_orphans(conn, gone), False
+        phase = it["resource"]
+        now = live.get(it["id"])
+        if now is None:
+            failed(it["id"], name, "Not in PCD any more, or no longer a deleted tenant's")
+        elif now["verdict"] != "orphaned":
+            failed(it["id"], name, f"In use now: {now['evidence']}")
+        elif now["blocked"]:
+            failed(it["id"], name, now["blocked"])
+        else:
+            try:
+                _clean(conn, now)
+            except os_exc.SDKException as e:
+                failed(it["id"], name, getattr(e, "details", None) or str(e))
+                continue
+            dirty = True
+            out["cleaned"].append(it["id"])
+            db.event_log("deleted_owner_cleanup", f"Cleaned up {name}", level="success",
+                         detail=f"Deleted tenant {it['project_id']}", component="Reclamation")
+    return out
+
+
+@router.post("/deleted_owner/cleanup")
+async def clean_up_deleted_owner(body: CleanupRequest,
+                                 conn: openstack.connection.Connection = Depends(user_connection)):
+    """Clean up network resources of deleted tenants (irreversible), with the signed-in user's
+    token. Each must have been listed as orphaned at the last collection, Keystone must still
+    answer 404 for its tenant, and the same rules run on what PCD has now must still call it
+    orphaned and not blocked. In cleanup order: floating IPs, ports, routers (interfaces
+    detached, gateway cleared), subnets and networks (deleted tenants' idle routers detached,
+    orphaned ports deleted), security groups. Returns `cleaned` ids and `failed` with why."""
+    return await asyncio.to_thread(_clean_up, conn, body.ids)

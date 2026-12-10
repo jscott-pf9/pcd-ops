@@ -24,6 +24,8 @@ export interface CategoryMeta {
   warning?: boolean;
   /** DELETE /reclamation/<path>/<id>; none = report only. */
   deletePath?: string;
+  /** POST /reclamation/<path> {ids}: the server checks each again and cleans them up in order. */
+  cleanupPath?: string;
   /** Why an item can't be deleted here, if it can't. */
   cantDelete?: (item: any) => string | null;
   /** The noun for the confirm dialog. */
@@ -44,7 +46,9 @@ export const CATEGORIES: CategoryMeta[] = [
   { key: "orphaned_ports", label: "Orphaned ports & router interfaces", sheet: "Orphaned ports", group: "network", deletePath: "ports", noun: "port" },
   { key: "unused_routers", label: "Unused routers", sheet: "Unused routers", group: "network", deletePath: "routers", noun: "router" },
   { key: "unused_networks", label: "Networks with no VMs", sheet: "Networks with no VMs", group: "network", deletePath: "networks", noun: "network" },
-  { key: "deleted_owner_network", label: "Network resources of deleted tenants", sheet: "Deleted tenants' network", group: "network", warning: true, noun: "network resource" },
+  { key: "deleted_owner_network", label: "Network resources of deleted tenants", sheet: "Deleted tenants' network", group: "network", warning: true,
+    cleanupPath: "deleted_owner/cleanup", noun: "network resource",
+    cantDelete: i => (i.verdict === "in_use" ? "In use: see What to do" : i.blocked ?? null) },
   { key: "empty_tenants", label: "Empty tenants", sheet: "Empty tenants", group: "tenants", noun: "tenant" },
   { key: "deleted_tenants", label: "Deleted tenants with resources left", sheet: "Deleted tenants", group: "tenants", warning: true, noun: "tenant" },
 ];

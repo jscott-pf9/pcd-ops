@@ -602,7 +602,7 @@ async def _libvirt_domains(
     return [r["metric"] for r in meta if r["metric"].get("domain")], hosts_up, None
 
 
-def _deleted_projects(conn, project_ids: set[str]) -> set[str]:
+def deleted_projects(conn, project_ids: set[str]) -> set[str]:
     """Project IDs Keystone says don't exist, of those missing from its project list. Looked up
     one by one, so a list that left some out never makes a live tenant look deleted."""
     from openstack.exceptions import ResourceNotFound
@@ -730,7 +730,7 @@ async def collect_reclamation() -> None:
         owners["images"] = Counter(i["owner"] for i in images if i["owner"])
     project_ids = None if projects_raw is None else {p.id for p in projects_raw}
     gone_projects = set() if project_ids is None else await asyncio.to_thread(
-        _deleted_projects, conn, {pid for c in owners.values() for pid in c} - project_ids)
+        deleted_projects, conn, {pid for c in owners.values() for pid in c} - project_ids)
     deleted_users = await asyncio.to_thread(
         _deleted_users, conn, {s["user_id"] for s in servers if s["user_id"]})
     orphans = reclamation.orphaned_vms(

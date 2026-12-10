@@ -1096,7 +1096,10 @@ Force-delete a server (irreversible).
 
 ### **DELETE** `/api/reclamation/volumes/{volume_id}`
 
-Delete a Cinder volume (irreversible).
+Delete a Cinder volume (irreversible). A volume Glance's Cinder store keeps an image's
+
+data in is deleted only when Reclamation listed it as left behind by a deleted image and
+Glance still says that image is gone: deleting it otherwise breaks the image.
 
 **Parameters**
 
@@ -1191,6 +1194,26 @@ volume-backed VM's snapshot image leaves its Cinder snapshots.
 | Name | In | Type | Required | Default | Description |
 |------|----|------|----------|---------|-------------|
 | `image_id` | path | string | yes | — |  |
+
+**Response:** 200 — Successful Response  
+
+---
+
+### **POST** `/api/reclamation/deleted_owner/cleanup`
+
+Clean up network resources of deleted tenants (irreversible), with the signed-in user's
+
+token. Each must have been listed as orphaned at the last collection, Keystone must still
+answer 404 for its tenant, and the same rules run on what PCD has now must still call it
+orphaned and not blocked. In cleanup order: floating IPs, ports, routers (interfaces
+detached, gateway cleared), subnets and networks (deleted tenants' idle routers detached,
+orphaned ports deleted), security groups. Returns `cleaned` ids and `failed` with why.
+
+**Request body** (`application/json`)
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `ids` | array | yes | — | Ids |
 
 **Response:** 200 — Successful Response  
 

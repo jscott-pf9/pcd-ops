@@ -92,7 +92,7 @@ function dependentText(d: any, ctx: Ctx): string {
   const owner = d.project_id ? ` (${ctx.tenant(d.project_id)})` : "";
   const ips = d.ips?.length ? ` ${d.ips.join(", ")}` : "";
   const vms = d.kind === "network" ? `, ${d.vms} VM${d.vms === 1 ? "" : "s"}` : "";
-  return `${DEPENDENT[d.kind] ?? d.kind} ${d.name}${owner}${ips}${vms}${d.in_use ? "" : " (not in use)"}`;
+  return `${DEPENDENT[d.kind] ?? d.kind} ${d.name}${owner}${ips}${vms}: ${d.in_use ? "in use" : "orphaned"}, ${d.evidence}`;
 }
 
 export const COLUMNS: Record<CategoryKey, Column[]> = {
@@ -191,15 +191,23 @@ export const COLUMNS: Record<CategoryKey, Column[]> = {
         return kind ? link(kind, i.id, <strong>{i.name}</strong>) : <strong>{i.name}</strong>;
       }, cell: i => i.name },
     { label: "Type", sort: "resource", render: i => badge(RESOURCE[i.resource]?.[0] ?? i.resource), cell: i => RESOURCE[i.resource]?.[0] ?? i.resource },
-    { label: "Severity", sort: "severity", render: i => (i.severity === "high" ? badge("High: in use", "badge-error") : badge("Low: cleanup")),
-      cell: i => i.severity },
+    { label: "Verdict", sort: "verdict", render: i => (
+        <div style={{ fontSize: 12 }}>
+          {i.verdict === "in_use" ? badge("In use", "badge-error")
+            : i.blocked ? <span className="badge badge-warn" title={i.blocked}>Orphaned · blocked</span>
+            : badge("Orphaned", "badge-neutral")}
+          <div className="text-muted" style={{ marginTop: 2 }}>{i.evidence}</div>
+        </div>),
+      cell: i => `${i.verdict === "in_use" ? "In use" : i.blocked ? "Orphaned, blocked" : "Orphaned"}: ${i.evidence}` },
     { label: "Details", render: i => <span style={{ fontSize: 12 }}>{resourceDetail(i) || muted()}</span>, cell: i => resourceDetail(i) },
     { label: "Depends on it", render: (i, c) => (i.dependents?.length
         ? <div style={{ fontSize: 12 }}>{i.dependents.map((d: any, n: number) => <div key={n}>{dependentText(d, c)}</div>)}</div>
         : muted("nothing")),
       cell: (i, c) => (i.dependents ?? []).map((d: any) => dependentText(d, c)).join("; ") },
     deletedTenant,
-    { label: "What to do", render: i => <span style={{ fontSize: 12 }}>{i.remediation}</span>, cell: i => i.remediation },
+    { label: "What to do", render: i => (
+        <span style={{ fontSize: 12 }}>{i.blocked && <strong>{i.blocked[0].toUpperCase() + i.blocked.slice(1)}. </strong>}{i.remediation}</span>),
+      cell: i => (i.blocked ? `${i.blocked}. ${i.remediation}` : i.remediation) },
     since("Seen for"),
   ],
   deleted_tenants: [

@@ -104,7 +104,12 @@ def rbac_record(p) -> dict:
 
 
 def security_group_record(g) -> dict:
+    """With the other groups its rules refer to (remote groups), since a group another group's
+    rule refers to is in use."""
     return {"id": g.id, "name": g.name, "project_id": g.project_id,
+            "remote_group_ids": sorted({r.get("remote_group_id") for r in
+                                        g.security_group_rules or [] if r.get("remote_group_id")}
+                                       - {g.id}),
             "created_at": _ts(g.created_at)}
 
 
@@ -421,53 +426,61 @@ def unused_networks(networks: list[dict], ports: list[dict]) -> list[dict]:
 # ── Network objects of deleted tenants ───────────────────────────────────────────
 #
 # Neutron keeps a network, router or port when Keystone deletes its project. PCD's UI lists
-# network objects by tenant, so these disappear from it while they keep working: an external
-# network a live router uses as its gateway vanishes from the network list, and the router
-# shows that gateway as "undefined". Report only: Neutron can't move an object to another owner.
+# network objects by tenant, so these disappear from it while they may keep working: an
+# external network a live router uses as its gateway vanishes from the network list, and the
+# router shows that gateway as "undefined". Each object gets a verdict, in use or orphaned,
+# with the evidence; only orphaned ones can be cleaned up (api/reclamation.py checks again
+# against PCD first, with these same rules).
+#
+# What makes something in use:
+# - a VM port: its VM still exists in Nova (running or stopped); orphaned once the VM is gone;
+# - a router port: its router is a live tenant's, or a deleted tenant's router something routes
+#   through (floating IPs on in-use ports, or VMs on the networks behind it);
+# - a floating IP port: the floating IP is associated with an in-use port;
+# - an unbound port: its address is another port's allowed address (a VIP);
+# - any other port (load balancer, bare metal…): ACTIVE, or owned by a live tenant;
+# - a network or subnet: open to other tenants (external, shared, RBAC), or any in-use port;
+# - a security group: an in-use port has it, or a live tenant's group has a rule naming it.
 
 # Neutron's own ports on a network: they serve it, nothing depends on it through them.
 NETWORK_SERVICE_PORTS = ("network:dhcp", "network:distributed")
 # RBAC actions that open a network to other tenants.
 OPENING_RBAC = ("access_as_external", "access_as_shared")
+DEPENDENT_NOUN = {"vm": "port", "port": "port", "floating_ip": "floating IP"}
+RESOURCE_LABEL = {"network": "network", "subnet": "subnet", "router": "router", "port": "port",
+                  "security_group": "security group", "floating_ip": "floating IP"}
+# Cleanup order: what is attached to something goes before it.
+CLEANUP_ORDER = ("floating_ip", "port", "router", "subnet", "network", "security_group")
 
 REMEDY = {
-    ("network", "high"): (
+    ("network", "in_use"): (
         "Neutron can't change a network's owner. Leave it: it works, it's only missing from "
         "PCD's UI. Or, in a planned window: clear the gateway of the routers listed and detach "
         "their interfaces, delete the network, recreate it under a live tenant with the same "
         "type, segment, subnets, pools and RBAC, then attach them again."),
-    ("network", "low"): (
-        "Nothing live uses it: delete it once checked (its DHCP and metadata ports go with it)."),
-    ("subnet", "high"): (
+    ("network", "orphaned"): (
+        "Clean up deletes it with its subnets: its DHCP and metadata ports go with it, the "
+        "orphaned ports listed are deleted and deleted tenants' idle routers are detached."),
+    ("subnet", "in_use"): (
         "A subnet can't change owner, and recreating it means readdressing the ports in it. "
         "Leave it unless its network is rebuilt anyway."),
-    ("subnet", "low"): "Nothing uses it: delete it once checked.",
-    ("router", "high"): (
+    ("subnet", "orphaned"): "Clean up deletes it and the orphaned ports in it.",
+    ("router", "in_use"): (
         "A router can't change owner. Leave it, or in a planned window recreate it under a live "
         "tenant and move its interfaces, gateway and floating IPs to the new one."),
-    ("router", "low"): "Nothing goes through it: delete it once checked.",
-    ("port", "high"): (
+    ("router", "orphaned"): "Clean up detaches its interfaces, clears its gateway and deletes it.",
+    ("port", "in_use"): (
         "Still in use: find out who owns the device before deleting it. A VM of a deleted "
         "tenant is also listed under Orphaned VMs."),
-    ("port", "low"): "Not in use: delete it once checked.",
-    ("security_group", "high"): (
-        "Ports still use it: give them a live tenant's security group, then delete it."),
-    ("security_group", "low"): "No port uses it: delete it.",
-    ("floating_ip", "high"): (
+    ("port", "orphaned"): "Clean up deletes it, freeing its addresses.",
+    ("security_group", "in_use"): (
+        "Still used: give its ports a live tenant's security group, and change the rules that "
+        "name it, then clean it up."),
+    ("security_group", "orphaned"): "Clean up deletes it.",
+    ("floating_ip", "in_use"): (
         "Still associated: move the address to a live tenant before releasing it."),
-    ("floating_ip", "low"): "Not associated: release it.",
+    ("floating_ip", "orphaned"): "Clean up releases it to the pool.",
 }
-
-
-def _deleted_owner_item(resource: str, obj: dict, name: str, dependents: list[dict],
-                        reason: str, opened: bool = False, **extra) -> dict:
-    """One row: `high` when something live depends on it or other tenants can use it."""
-    sev = "high" if opened or any(d["in_use"] for d in dependents) else "low"
-    return {
-        "id": obj["id"], "name": name, "project_id": obj["project_id"], "resource": resource,
-        "kind": resource, "severity": sev, "reason": reason, "dependents": dependents,
-        "remediation": REMEDY[(resource, sev)], "created_at": obj.get("created_at"), **extra,
-    }
 
 
 def deleted_owner_network(gone: set[str], networks: list[dict], subnets: list[dict],
@@ -475,40 +488,128 @@ def deleted_owner_network(gone: set[str], networks: list[dict], subnets: list[di
                           fips: list[dict], rbac: list[dict],
                           servers: list[dict]) -> list[dict]:
     """Networks, subnets, routers, ports, security groups and floating IPs whose project is in
-    `gone` (projects Keystone confirmed deleted), with everything that depends on each and who
-    owns that. An object listed under another is not listed again: a deleted tenant's network
-    carries its subnets and ports, its router carries its interfaces.
+    `gone` (projects Keystone confirmed deleted). Each has a `verdict` (in_use or orphaned),
+    `evidence` saying why, the objects that depend on it with their owners and their own
+    verdicts, and `blocked` when it is orphaned but can't be cleaned up yet. An object listed
+    under another is not listed again: a deleted tenant's network carries its subnets and
+    ports, its router carries its interfaces.
 
-    Each dependent is {kind, id, name, project_id, ips, status, in_use}: kind router_gateway,
-    router_interface, vm, floating_ip or port for a port; network for a router's interface."""
+    Each dependent is {kind, id, name, project_id, port_id, ips, status, in_use, evidence}; kind
+    router_gateway, router_interface, vm, floating_ip or port for a port, network for a
+    router's interface, security_group for a group whose rule names this one."""
     def dead(pid) -> bool:
         return bool(pid) and pid in gone
 
     router_by = {r["id"]: r for r in routers}
     server_by = {s["id"]: s for s in servers}
     net_by = {n["id"]: n for n in networks}
-    consumers = network_consumers(ports)
+    port_by = {p["id"]: p for p in ports}
+    fip_by = {f["id"]: f for f in fips}
+    vips = {ip for p in ports for ip in p["allowed_ips"] if ip}
+    net_name = lambda nid: (net_by.get(nid) or {}).get("name") or (nid or "")[:8]  # noqa: E731
+
+    def port_use(p: dict) -> tuple[bool, str]:
+        """Whether a port that isn't a router's is in use, and why."""
+        owner, dev = p["device_owner"], p["device_id"]
+        if owner.startswith("compute:"):
+            s = server_by.get(dev)
+            return ((True, f"VM {s['name']} exists ({s['status']})") if s
+                    else (False, "its VM is gone"))
+        if owner == "network:floatingip":
+            f = fip_by.get(dev)
+            q = port_by.get((f or {}).get("port_id") or "")
+            if not f or not f.get("port_id"):
+                return False, "floating IP not associated"
+            if q and not port_use(q)[0]:
+                return False, "floating IP's port is orphaned"
+            return True, f"floating IP {f['floating_ip_address']} is associated"
+        if not owner and not dev:
+            if any(ip in vips for ip in p["fixed_ips"]):
+                return True, "its address is another port's VIP"
+            return False, "not attached to anything"
+        if p["status"] == "ACTIVE":
+            return True, f"{owner or 'port'} is ACTIVE"
+        if p["project_id"] and not dead(p["project_id"]):
+            return True, f"{owner or 'port'} of a live tenant"
+        return False, f"{owner or 'port'} is {p['status']}"
+
+    consumers: Counter = Counter(p["network_id"] for p in ports
+                                 if is_consumer(p) and port_use(p)[0])
+
+    def live_consumers(nid: str) -> int:
+        """VMs and other consumers on a network that are in use."""
+        return consumers[nid]
+
+    def router_use(r: dict) -> tuple[bool, str]:
+        if not dead(r["project_id"]):
+            return True, "a live tenant's router"
+        for f in fips:
+            if f.get("router_id") == r["id"] and f.get("port_id"):
+                q = port_by.get(f["port_id"])
+                if not q or port_use(q)[0]:
+                    return True, f"floating IP {f['floating_ip_address']} goes through it"
+        busy = sorted({net_name(p["network_id"]) for p in ports if p["device_id"] == r["id"]
+                       and p["device_owner"].startswith("network:router_interface")
+                       and live_consumers(p["network_id"])})
+        if busy:
+            return True, f"VMs on {', '.join(busy)} route through it"
+        return False, "nothing routes through it"
 
     def through(p: dict) -> dict:
-        """What uses a port, and who owns that."""
+        """What uses a port, who owns that, and whether it is in use."""
         owner, dev = p["device_owner"], p["device_id"]
         if owner.startswith("network:router_") and dev in router_by:
-            r = router_by[dev]
             kind = "router_gateway" if owner == "network:router_gateway" else "router_interface"
+            r = router_by[dev]
+            use, why = router_use(r)
             d = {"kind": kind, "id": r["id"], "name": r["name"] or r["id"][:8],
                  "project_id": r["project_id"]}
-        elif owner.startswith("compute:") and dev in server_by:
-            s = server_by[dev]
-            d = {"kind": "vm", "id": s["id"], "name": s["name"], "project_id": s["project_id"]}
-        elif owner == "network:floatingip":
-            d = {"kind": "floating_ip", "id": dev, "name": ", ".join(p["fixed_ips"]),
+        elif owner.startswith("network:router_"):
+            use, why = False, "its router is gone"
+            d = {"kind": "port", "id": p["id"], "name": f"{owner} (router gone)",
                  "project_id": p["project_id"]}
         else:
-            d = {"kind": "port", "id": p["id"], "name": p["name"] or owner or p["id"][:8],
-                 "project_id": p["project_id"]}
-        live_owner = bool(d["project_id"]) and not dead(d["project_id"]) and bool(owner)
+            use, why = port_use(p)
+            if owner.startswith("compute:"):
+                s = server_by.get(dev)
+                d = {"kind": "vm", "id": dev, "name": s["name"] if s else dev[:8],
+                     "project_id": s["project_id"] if s else p["project_id"]}
+            elif owner == "network:floatingip":
+                d = {"kind": "floating_ip", "id": dev, "name": ", ".join(p["fixed_ips"]),
+                     "project_id": (fip_by.get(dev) or {}).get("project_id") or p["project_id"]}
+            else:
+                d = {"kind": "port", "id": p["id"], "name": p["name"] or owner or p["id"][:8],
+                     "project_id": p["project_id"]}
         return {**d, "port_id": p["id"], "ips": p["fixed_ips"], "status": p["status"],
-                "device_owner": owner, "in_use": p["status"] == "ACTIVE" or live_owner}
+                "device_owner": owner, "in_use": use, "evidence": why}
+
+    def blocker(resource: str, deps: list[dict]) -> str | None:
+        """Why an orphaned object can't be cleaned up yet: cleanup never removes what a live
+        tenant owns, and Neutron won't delete a router with floating IPs through it."""
+        if resource == "router":
+            f = next((d for d in deps if d["kind"] == "floating_ip"), None)
+            return f and f"floating IP {f['name']} is associated through it: release it first"
+        if resource in ("network", "subnet"):
+            live = next((d for d in deps if d["kind"] in ("vm", "port", "floating_ip")
+                         and d["project_id"] and not dead(d["project_id"])), None)
+            return live and (f"a live tenant's {DEPENDENT_NOUN[live['kind']]} "
+                             f"{live['name']} is on it: clean that up first")
+        return None
+
+    def item(resource: str, obj: dict, name: str, deps: list[dict],
+             reason: str, opened: str = "", **extra) -> dict:
+        used = [d["evidence"] for d in deps if d["in_use"]]
+        verdict = "in_use" if opened or used else "orphaned"
+        evidence = "; ".join(([opened] if opened else []) + used) or (
+            "nothing uses it" if not deps else
+            "; ".join(sorted({d["evidence"] for d in deps})))
+        return {
+            "id": obj["id"], "name": name, "project_id": obj["project_id"], "resource": resource,
+            "kind": resource, "verdict": verdict, "evidence": evidence,
+            "blocked": blocker(resource, deps) if verdict == "orphaned" else None,
+            "reason": reason, "dependents": deps, "remediation": REMEDY[(resource, verdict)],
+            "created_at": obj.get("created_at"), **extra,
+        }
 
     out: list[dict] = []
     covered: set[str] = set()      # ports already shown under their network or router
@@ -521,13 +622,15 @@ def deleted_owner_network(gone: set[str], networks: list[dict], subnets: list[di
         deps = [through(p) for p in on if p["device_owner"] not in NETWORK_SERVICE_PORTS]
         rules = [{"action": x["action"], "target_project_id": x["target_project_id"]}
                  for x in rbac if x["object_id"] == n["id"] and x["object_type"] == "network"]
-        opened = n["external"] or n["shared"] or any(x["action"] in OPENING_RBAC for x in rules)
-        routed = [d for d in deps if d["kind"].startswith("router_")]
+        opened = ("external network" if n["external"] else "shared network" if n["shared"]
+                  else next((f"RBAC {x['action']}" for x in rules
+                             if x["action"] in OPENING_RBAC), ""))
+        routed = [d for d in deps if d["kind"].startswith("router_") and d["in_use"]]
         reason = "Its tenant was deleted, so PCD's UI no longer lists this network"
         if routed:
             names = ", ".join(sorted({d["name"] for d in routed}))
             reason += f"; router {names} shows its interface on it as \"undefined\""
-        out.append(_deleted_owner_item(
+        out.append(item(
             "network", n, n["name"] or n["id"][:8], deps, reason, opened,
             network_type=n.get("network_type"), physical_network=n.get("physical_network"),
             segmentation_id=n.get("segmentation_id"), external=n["external"],
@@ -541,12 +644,10 @@ def deleted_owner_network(gone: set[str], networks: list[dict], subnets: list[di
             continue
         deps = [through(p) for p in ports if s["id"] in p["subnet_ids"]
                 and p["device_owner"] not in NETWORK_SERVICE_PORTS]
-        net = net_by.get(s["network_id"])
-        out.append(_deleted_owner_item(
+        out.append(item(
             "subnet", s, s["name"] or s["cidr"] or s["id"][:8], deps,
             "Its tenant was deleted; its network belongs to a live tenant",
-            cidr=s["cidr"], network_id=s["network_id"],
-            network_name=(net or {}).get("name")))
+            cidr=s["cidr"], network_id=s["network_id"], network_name=net_name(s["network_id"])))
 
     for r in routers:
         if not dead(r["project_id"]):
@@ -557,63 +658,78 @@ def deleted_owner_network(gone: set[str], networks: list[dict], subnets: list[di
         for p in mine:
             if not p["device_owner"].startswith("network:router_interface"):
                 continue
-            net = net_by.get(p["network_id"], {})
+            vms = live_consumers(p["network_id"])
             deps.append({"kind": "network", "id": p["network_id"],
-                         "name": net.get("name") or p["network_id"][:8],
-                         "project_id": net.get("project_id"), "port_id": p["id"],
-                         "ips": p["fixed_ips"], "status": p["status"],
-                         "vms": consumers[p["network_id"]],
-                         "in_use": consumers[p["network_id"]] > 0})
+                         "name": net_name(p["network_id"]),
+                         "project_id": (net_by.get(p["network_id"]) or {}).get("project_id"),
+                         "port_id": p["id"], "ips": p["fixed_ips"], "status": p["status"],
+                         "vms": vms, "in_use": vms > 0,
+                         "evidence": f"VMs on {net_name(p['network_id'])} route through it"
+                         if vms else f"no VMs on {net_name(p['network_id'])}"})
         for f in fips:
             if f.get("router_id") == r["id"]:
+                q = port_by.get(f.get("port_id") or "")
+                use = bool(f.get("port_id")) and (not q or port_use(q)[0])
                 deps.append({"kind": "floating_ip", "id": f["id"],
                              "name": f["floating_ip_address"], "project_id": f["project_id"],
-                             "ips": [f["floating_ip_address"]], "status": None,
-                             "in_use": bool(f.get("port_id"))})
-        gw = net_by.get(r.get("gateway_network_id") or "")
-        out.append(_deleted_owner_item(
+                             "ips": [f["floating_ip_address"]], "status": None, "in_use": use,
+                             "evidence": f"floating IP {f['floating_ip_address']} "
+                             + ("goes through it" if use else "is not in use")})
+        out.append(item(
             "router", r, r["name"] or r["id"][:8], deps,
             "Its tenant was deleted, so PCD's UI no longer lists this router",
             gateway_network_id=r.get("gateway_network_id"),
-            gateway_network_name=(gw or {}).get("name")))
+            gateway_network_name=net_name(r.get("gateway_network_id"))
+            if r.get("gateway_network_id") else None))
 
     for p in ports:
         if not dead(p["project_id"]) or p["id"] in covered:
             continue
         if p["device_owner"] in NETWORK_SERVICE_PORTS:
             continue
-        net = net_by.get(p["network_id"], {})
-        out.append(_deleted_owner_item(
-            "port", p,
-            p["name"] or (p["fixed_ips"] or [p["id"][:8]])[0], [through(p)],
+        out.append(item(
+            "port", p, p["name"] or (p["fixed_ips"] or [p["id"][:8]])[0], [through(p)],
             "Its tenant was deleted; it is on a live tenant's network",
-            network_id=p["network_id"], network_name=net.get("name"), ips=p["fixed_ips"]))
+            network_id=p["network_id"], network_name=net_name(p["network_id"]),
+            ips=p["fixed_ips"]))
 
     for g in security_groups:
         if not dead(g["project_id"]):
             continue
         deps = [through(p) for p in ports if g["id"] in p.get("security_group_ids", ())]
-        out.append(_deleted_owner_item(
-            "security_group", g, g["name"] or g["id"][:8], deps,
-            "Its tenant was deleted, so PCD's UI no longer lists this security group"))
+        for o in security_groups:
+            if o["id"] != g["id"] and g["id"] in o.get("remote_group_ids", ()):
+                live = not dead(o["project_id"])
+                deps.append({"kind": "security_group", "id": o["id"], "name": o["name"],
+                             "project_id": o["project_id"], "ips": [], "status": None,
+                             "in_use": live, "evidence": f"a rule of group {o['name']} names it"})
+        it = item("security_group", g, g["name"] or g["id"][:8], deps,
+                  "Its tenant was deleted, so PCD's UI no longer lists this security group")
+        stuck = [d for d in deps if d["kind"] != "security_group"]
+        if it["verdict"] == "orphaned" and stuck:
+            it["blocked"] = (f"{len(stuck)} orphaned port{'s' if len(stuck) > 1 else ''} still "
+                             "have it: clean those up first")
+        out.append(it)
 
-    port_by = {p["id"]: p for p in ports}
     for f in fips:
         if not dead(f["project_id"]):
             continue
-        p = port_by.get(f.get("port_id") or "")
-        deps = [through(p)] if p else []
-        if f.get("port_id") and not p:
+        q = port_by.get(f.get("port_id") or "")
+        if q:
+            deps = [through(q)]
+        elif f.get("port_id"):
             deps = [{"kind": "port", "id": f["port_id"], "name": f["port_id"][:8],
-                     "project_id": None, "ips": [], "status": None, "in_use": True}]
-        out.append(_deleted_owner_item(
+                     "project_id": None, "ips": [], "status": None, "in_use": True,
+                     "evidence": "associated with a port PCD Ops can't see"}]
+        else:
+            deps = []
+        out.append(item(
             "floating_ip", f, f["floating_ip_address"], deps,
             "Its tenant was deleted, so PCD's UI no longer lists this floating IP",
             floating_ip_address=f["floating_ip_address"]))
 
-    order = {"network": 0, "router": 1, "subnet": 2, "port": 3, "floating_ip": 4,
-             "security_group": 5}
-    out.sort(key=lambda i: (i["severity"] != "high", order[i["resource"]], i["name"] or ""))
+    out.sort(key=lambda i: (i["verdict"] != "in_use", CLEANUP_ORDER.index(i["resource"]),
+                            i["name"] or ""))
     return out
 
 

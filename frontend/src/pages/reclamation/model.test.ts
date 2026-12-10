@@ -10,9 +10,15 @@ describe("reclamation model", () => {
     expect(new Set(CATEGORIES.map(c => c.key)).size).toBe(13);
     expect(CATEGORIES.filter(c => c.warning).map(c => c.key))
       .toEqual(["orphaned_vms", "deleted_owner_network", "deleted_tenants"]);
-    // report only: idle VMs (running), warnings and tenants
-    expect(CATEGORIES.filter(c => !c.deletePath).map(c => c.key))
-      .toEqual(["idle_servers", "orphaned_vms", "deleted_owner_network", "empty_tenants", "deleted_tenants"]);
+    // report only: idle VMs (running), orphaned VMs and tenants
+    expect(CATEGORIES.filter(c => !c.deletePath && !c.cleanupPath).map(c => c.key))
+      .toEqual(["idle_servers", "orphaned_vms", "empty_tenants", "deleted_tenants"]);
+    // deleted tenants' network objects: cleaned up only when orphaned and not blocked
+    const meta = CATEGORIES.find(c => c.key === "deleted_owner_network")!;
+    expect(meta.cleanupPath).toBe("deleted_owner/cleanup");
+    expect(meta.cantDelete!({ verdict: "in_use" })).toMatch(/In use/);
+    expect(meta.cantDelete!({ verdict: "orphaned", blocked: "clean those up first" })).toBe("clean those up first");
+    expect(meta.cantDelete!({ verdict: "orphaned", blocked: null })).toBeNull();
   });
 
   it("gives every category its own workbook sheet name", () => {
