@@ -407,6 +407,9 @@ def test_job_deletes_newer_categories_only_when_set_and_still_unused(monkeypatch
                    server_groups=lambda **kw: [NS(id="g-old", name="g", project_id="p1",
                                                   policy="anti-affinity", policies=None,
                                                   member_ids=[])],
+                   get_server_group=lambda i: NS(id=i, name="g", project_id="p1",
+                                                 policy="anti-affinity", policies=None,
+                                                 member_ids=[]),
                    delete_server_group=lambda i: deleted.append(i)),
         block_storage=NS(volumes=lambda **kw: []),
         network=NS(ips=lambda: [ip("f-old"), ip("f-new"), ip("f-used-now", port="x")],
@@ -495,7 +498,7 @@ def fake_conn():
 
     class Compute:
         def get_server_group(self, i):
-            return NS(name="grp")
+            return NS(name="grp", member_ids=["vm1", "vm2"] if i == "busy" else [])
 
         def delete_server_group(self, i):
             raise os_exc.ResourceNotFound("No server group")
@@ -528,6 +531,8 @@ def test_delete_endpoints(admin, fake_conn):
     assert admin.delete("/api/reclamation/images/locked", headers=CSRF).status_code == 409
     assert admin.delete("/api/reclamation/images/free", headers=CSRF).status_code == 200
     assert admin.delete("/api/reclamation/server_groups/g", headers=CSRF).status_code == 404
+    busy = admin.delete("/api/reclamation/server_groups/busy", headers=CSRF)
+    assert busy.status_code == 409 and "2 member(s)" in busy.json()["detail"]
     titles = [e["title"] for e in db.get_recent_events(20)]
     assert "Deleted port: 10.0.0.5" in titles and "Deleted router: r1" in titles
     assert "Delete network failed" in titles and "Delete server group failed" in titles

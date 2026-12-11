@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime, timedelta
 
 from app.config import settings
-from app.services import alerts, db, reclamation, rightsizing
+from app.services import alerts, db, reclamation, rightsizing, server_groups
 from app.services.openstack import get_connection
 
 logger = logging.getLogger(__name__)
@@ -428,7 +428,7 @@ async def _live_candidates(conn, cats: list[str], servers: list[dict],
                                            {s["id"] for s in servers}, {r.id for r in routers})
         out["orphaned_ports"] = {p["id"] for p in found}
     if "empty_server_groups" in cats:
-        groups = await fetch(lambda: conn.compute.server_groups(all_projects=True))
+        groups = await fetch(lambda: server_groups.list_all(conn))
         found = reclamation.empty_server_groups([reclamation.group_record(g) for g in groups])
         out["empty_server_groups"] = {g["id"] for g in found}
     if "unused_images" in cats:

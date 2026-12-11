@@ -161,11 +161,15 @@ async def delete_network(network_id: str,
 @router.delete("/server_groups/{group_id}")
 async def delete_server_group(group_id: str,
                               conn: openstack.connection.Connection = Depends(user_connection)):
-    """Delete a server group (irreversible)."""
+    """Delete a server group (irreversible). Refused while it has members."""
     def act():
-        name = conn.compute.get_server_group(group_id).name
+        group = conn.compute.get_server_group(group_id)
+        if group.member_ids:
+            raise HTTPException(409, detail=(
+                f"Server group {group.name or group_id[:8]} still has "
+                f"{len(group.member_ids)} member(s)"))
         conn.compute.delete_server_group(group_id)
-        return name
+        return group.name
     return await _reclaim("server_group_delete", "Delete server group", group_id, act,
                           {"deleted": group_id})
 

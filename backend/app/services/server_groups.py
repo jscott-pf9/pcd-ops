@@ -1,10 +1,30 @@
-"""Whether a Nova server group's members are placed as its policy asks."""
+"""Nova server groups: listing them with their members, and whether the members are placed as
+the policy asks."""
 
 from __future__ import annotations
 
 from collections import Counter
 
+import openstack
+
 HARD = {"affinity", "anti-affinity"}
+
+
+def list_all(conn) -> list:
+    """Every tenant's server groups, with their members.
+
+    Nova's list with all_projects returns an empty member list for a group outside the caller's
+    project (PCD: anything not in the install project), though the group by id has them. So a
+    group listed without members is fetched again by id; one deleted in between is left out."""
+    out = []
+    for g in conn.compute.server_groups(all_projects=True):
+        if not g.member_ids:
+            try:
+                g = conn.compute.get_server_group(g.id)
+            except openstack.exceptions.NotFoundException:
+                continue
+        out.append(g)
+    return out
 
 
 def check(policy: str | None, members: list[dict], rules: dict | None = None) -> dict:

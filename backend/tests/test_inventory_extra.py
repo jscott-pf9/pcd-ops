@@ -89,6 +89,31 @@ def test_server_group_check(policy, hosts, rules, expected):
     assert server_groups.check(policy, members, rules)["status"] == expected
 
 
+def test_server_groups_list_all_fetches_members_by_id():
+    """PCD's Nova lists another tenant's group with no members; by id it has them."""
+    from types import SimpleNamespace as NS
+
+    from openstack import exceptions as os_exc
+
+    listed = [NS(id="own", member_ids=["vm0"]), NS(id="other", member_ids=[]),
+              NS(id="gone", member_ids=[]), NS(id="empty", member_ids=[])]
+    shown = {"other": NS(id="other", member_ids=["vm1", "vm2"]),
+             "empty": NS(id="empty", member_ids=[])}
+    fetched = []
+
+    def get(i):
+        fetched.append(i)
+        if i not in shown:
+            raise os_exc.NotFoundException("gone")
+        return shown[i]
+
+    conn = NS(compute=NS(server_groups=lambda all_projects: listed, get_server_group=get))
+    groups = server_groups.list_all(conn)
+    assert [(g.id, g.member_ids) for g in groups] == [
+        ("own", ["vm0"]), ("other", ["vm1", "vm2"]), ("empty", [])]
+    assert fetched == ["other", "gone", "empty"]
+
+
 @pytest.mark.parametrize(
     "path,key",
     [
@@ -298,3 +323,20 @@ def test_tenants_for_names_include_service_never_admin(admin):
     assert [t["name"] for t in admin.get("/api/inventory/tenants").json()] == ["tenant-x"]
     names = [t["name"] for t in admin.get("/api/inventory/tenants?all=true").json()]
     assert names == ["service", "tenant-x"]
+
+
+def test_images_by_id_fills_in_images_glance_left_out():
+    """Another tenant's private image a VM uses: not in Glance's list, readable by id."""
+    from types import SimpleNamespace as NS
+
+    from openstack import exceptions as os_exc
+
+    from app.agent import collector
+
+    def get(i):
+        if i == "deleted":
+            raise os_exc.NotFoundException("gone")
+        return NS(id=i)
+
+    conn = NS(image=NS(get_image=get))
+    assert [i.id for i in collector._images_by_id(conn, {"vdi", "deleted", "", None})] == ["vdi"]

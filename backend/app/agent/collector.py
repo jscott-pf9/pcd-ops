@@ -122,6 +122,20 @@ def _volume_types(cinder: dict, volumes: list[dict]) -> list[dict]:
     return sorted(out, key=lambda t: t["name"])
 
 
+def _images_by_id(conn, ids: set) -> list:
+    """Images VMs or volumes use that Glance's list left out. PCD's Glance lists PCD Ops only
+    public, shared and community images and its own project's, though another tenant's private
+    image can be fetched by id. Inventory only: Reclamation needs the list as Glance gives it
+    (reclamation.sees_all_images). An image that's deleted or can't be read is skipped."""
+    found = []
+    for iid in sorted(i for i in ids if i):
+        try:
+            found.append(conn.image.get_image(iid))
+        except Exception as e:
+            logger.debug("Image %s not readable by id: %s", iid, e)
+    return found
+
+
 async def collect_inventory() -> None:
     logger.info("Collecting inventory…")
     conn = get_connection()
@@ -143,7 +157,7 @@ async def collect_inventory() -> None:
         asyncio.to_thread(lambda: list(conn.compute.flavors())),
         asyncio.to_thread(lambda: list(conn.compute.keypairs())),
         asyncio.to_thread(lambda: list(conn.compute.aggregates())),
-        asyncio.to_thread(lambda: list(conn.compute.server_groups(all_projects=True))),
+        asyncio.to_thread(server_groups.list_all, conn),
         asyncio.to_thread(_cinder_storage, conn),
     )
 
@@ -391,6 +405,8 @@ async def collect_inventory() -> None:
             image_usage.setdefault(iid, []).append(s.name)
     # Volumes made from an image use it too (boot-from-volume VMs show no image in Nova)
     volume_image_use = Counter((v.volume_image_metadata or {}).get("image_id") for v in volumes)
+    images = images + await asyncio.to_thread(
+        _images_by_id, conn, (set(image_usage) | set(volume_image_use)) - {i.id for i in images})
     db.cache_set("inventory:images", [
         {
             "id":           img.id,
@@ -683,7 +699,7 @@ async def collect_reclamation() -> None:
         optional("routers", lambda: list(conn.network.routers())),
         optional("networks", lambda: list(conn.network.networks())),
         optional("images", lambda: list(conn.image.images())),
-        optional("server groups", lambda: list(conn.compute.server_groups(all_projects=True))),
+        optional("server groups", lambda: server_groups.list_all(conn)),
         optional("security groups", lambda: list(conn.network.security_groups())),
         optional("snapshots", lambda: list(conn.block_storage.snapshots(all_projects=True))),
         optional("role assignments", lambda: list(conn.identity.role_assignments())),
